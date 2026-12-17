@@ -1,0 +1,16 @@
+/* The QR quiet zone is intentionally always white, including in dark mode. */
+.km-qr-box{width:min(100%,420px);max-width:420px;overscroll-behavior:contain}
+.km-qr-stage{display:grid;place-items:center;margin:8px auto;width:min(100%,330px);background:#fff}
+.km-qr-stage canvas{display:block;width:100%;height:auto;aspect-ratio:1;image-rendering:pixelated}
+.km-qr-pager,.km-qr-actions,.km-qr-footer{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.km-qr-pager{justify-content:center;margin:10px 0 8px}
+.km-qr-page{min-width:84px;text-align:center;font-variant-numeric:tabular-nums;font-size:13px}
+.km-qr-actions{margin:10px 0}
+.km-qr-footer{justify-content:space-between;border-top:1px solid var(--line,#d5ddd9);margin-top:12px;padding-top:10px}
+.km-qr-summary{padding:10px 12px;border:1px solid var(--line,#d5ddd9);border-radius:10px;min-height:64px}
+.km-qr-progress{font-weight:600;font-size:14px;font-variant-numeric:tabular-nums}
+.km-qr-box .km-qr-summary p{margin:4px 0 0}
+.km-qr-box .km-qr-summary p:empty{display:none}
+.km-qr-box .km-qr-note{text-align:center;margin-top:8px}
+.km-qr-box button:disabled{opacity:.5;cursor:default}
+.km-qr-box [hidden]{display:none!important}

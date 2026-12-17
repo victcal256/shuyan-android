@@ -1,0 +1,30 @@
+/* Full-screen DeepSeek study workspace; the original question stays mounted underneath. */
+.ai-entry{color:var(--accent);background:var(--weak);border-color:transparent}.ai-entry span{font-size:14px;margin-right:2px}
+.ai-settings-card{display:flex;align-items:center;justify-content:space-between;gap:12px}
+body.ai-open{overflow:hidden}body.ai-open #app{visibility:hidden}
+.ai-workspace{position:fixed;top:0;right:0;bottom:0;left:0;z-index:90;isolation:isolate;display:flex;flex-direction:column;min-height:0;background:var(--bg);font-family:system-ui,-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;color:var(--text)}
+.ai-workspace [hidden]{display:none!important}
+.ai-top{flex:none;background:var(--card);border-bottom:1px solid var(--line);padding-top:env(safe-area-inset-top)}
+.ai-top-inner{display:flex;align-items:center;gap:12px;max-width:1150px;margin:0 auto;padding:9px 14px;min-height:63px}
+.ai-back,.ai-setup{flex-shrink:0}.ai-back{min-width:89px}.ai-head-copy{flex:1;min-width:0}.ai-head-copy h1{font-size:18px;line-height:1.26;letter-spacing:.018em;margin:0 0 3px}.ai-head-copy p{color:var(--muted);font-size:12px;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ai-feed{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;outline-offset:-4px}.ai-thread{max-width:880px;margin:0 auto;padding:16px 13px 20px}
+.ai-welcome{text-align:center;max-width:580px;margin:clamp(0px,6vh,54px) auto 0;padding:21px 19px;border-radius:20px;background:var(--card);border:1px solid var(--line)}
+.ai-mark{display:grid;place-items:center;width:46px;height:46px;margin:0 auto 8px;border-radius:13px;background:var(--weak);color:var(--accent);font-size:25px}.ai-welcome h2{font-size:23px;margin:0 0 6px}.ai-welcome p{margin:0 0 8px;color:var(--muted);font-size:14px}.ai-welcome .ai-note{font-size:12px}.ai-welcome-actions{margin-top:14px}
+.ai-message{min-width:0;border:1px solid var(--line);border-radius:17px;padding:12px 15px;margin:0 0 12px;background:var(--card)}
+.ai-user{margin-left:clamp(12px,14%,140px);background:var(--weak);border-color:transparent}.ai-assistant{margin-right:clamp(0px,3%,34px)}
+.ai-author{font-size:12px;color:var(--accent);font-weight:740;margin-bottom:5px}.ai-message-body{font-size:15px;line-height:1.72;overflow-wrap:anywhere;overflow-x:auto}
+.ai-message-body p{margin:0 0 8px}.ai-message-body h3{margin:10px 0 7px;font-size:16px}.ai-message-body pre{margin:7px 0;background:var(--chip);font-size:13px;padding:10px;overflow:auto;border-radius:9px;white-space:pre}
+.ai-message-body blockquote{margin:10px 0;padding:7px 12px;border-left:3px solid var(--accent);background:var(--chip);border-radius:0 8px 8px 0}.ai-message-body hr{border:0;border-top:1px solid var(--line);margin:14px 0}.ai-message-body :last-child{margin-bottom:0}.ai-message-body code{border-radius:4px;background:var(--chip);padding:1px 4px}.ai-plain{white-space:pre-wrap}.ai-list-line{padding-left:14px;text-indent:-14px}.ai-list-mark{color:var(--accent);font-weight:730}
+.ai-math-display{max-width:100%;overflow-x:auto;padding:3px 0}.ai-math-inline .katex,.ai-math-display .katex{font-size:1.08em}.ai-math-display .katex-display{margin:6px 0}.ai-turn-note{font-size:13px;color:var(--muted);margin:7px 0}.ai-status.ai-error,.ai-error{color:var(--bad)}
+.ai-footer{flex:none;border-top:1px solid var(--line);background:var(--card);padding-bottom:env(safe-area-inset-bottom)}
+.ai-composer{max-width:880px;margin:0 auto;padding:8px 13px 12px}.ai-composer-meta{display:flex;flex-wrap:wrap;align-items:center;gap:1px 9px;margin-bottom:6px;color:var(--muted);font-size:11px;line-height:1.45}.ai-model{font-weight:730;color:var(--accent)}
+.ai-effort-label{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}.ai-effort{color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:7px;padding:3px 5px;min-height:32px;font:inherit;font-size:13px}
+.ai-input-row{display:flex;align-items:flex-end;gap:7px}.ai-input{flex:1;min-width:0;background:var(--bg);color:var(--text);resize:none;border:1px solid var(--line);border-radius:12px;padding:8px 10px;font:inherit;font-size:15px;line-height:1.45;min-height:44px;max-height:105px}.ai-input::placeholder{color:var(--muted)}.ai-send,.ai-stop{min-height:44px;flex:none}.ai-stop{color:var(--bad)}
+@media (min-width:760px){.ai-top-inner{padding:11px 22px}.ai-thread{padding:23px 20px}.ai-composer{padding-right:20px;padding-left:20px}.ai-message{padding:15px 19px}.ai-message-body{font-size:16px}}
+@media (max-width:360px){.ai-top-inner{gap:7px;padding-inline:8px}.ai-top-inner .btn{padding-inline:8px}.ai-back{min-width:68px}.ai-top-inner h1{font-size:16px}.ai-input-row{gap:5px}.ai-input-row .btn{padding-inline:8px}}
+@media (max-height:450px){.ai-top-inner{min-height:48px;padding-block:4px}.ai-composer{padding-bottom:5px}.ai-welcome{margin-top:0}}
+
+/* Fixed glyphs; reveal ..., .., . in discrete steps until the first answer text. */
+.ai-wait-dots{display:inline-block;vertical-align:baseline;overflow:hidden;white-space:nowrap;width:3ch;font:700 1.125rem/1.35 monospace;color:var(--accent);animation:ai-wait-dots 1.35s steps(1,end) infinite}
+@keyframes ai-wait-dots{0%{width:3ch}33.333%{width:2ch}66.667%{width:1ch}}
+@media(prefers-reduced-motion:reduce){.ai-wait-dots{animation:none}}

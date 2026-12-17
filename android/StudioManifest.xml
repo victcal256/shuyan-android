@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.kaoyan.math.study" android:versionCode="68" android:versionName="2.4.39">
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="34" />
+    <supports-screens android:smallScreens="true" android:normalScreens="true"
+        android:largeScreens="true" android:xlargeScreens="true" android:anyDensity="true" />
+    <application android:label="数研工坊" android:icon="@drawable/ic_study"
+        android:allowBackup="false" android:usesCleartextTraffic="false" android:hardwareAccelerated="true"
+        android:enableOnBackInvokedCallback="true" android:resizeableActivity="true" android:supportsRtl="false">
+        <provider android:name="com.kaoyan.math.QrSync$CaptureProvider"
+            android:authorities="com.kaoyan.math.study.qr-capture" android:exported="false" android:grantUriPermissions="true" />
+        <provider android:name="com.kaoyan.math.AppUpdates$ApkProvider"
+            android:authorities="com.kaoyan.math.study.updates" android:exported="false" android:grantUriPermissions="true" />
+        <activity android:name="com.kaoyan.math.MainActivity" android:exported="true"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|uiMode|density|keyboard|navigation"
+            android:theme="@style/StudyTheme" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

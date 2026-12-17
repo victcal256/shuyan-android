@@ -1,0 +1,124 @@
+/* Exam desk: paper surfaces, ruled edges, ink accents. Loaded after feature styles. */
+:root {
+  --bg:#f3f0ea; --card:#fffdfa; --text:#262523; --muted:#615750;
+  --line:#d9d1c7; --accent:#963509; --accent-2:#742801;
+  --weak:#f7e6d9; --chip:#eee9e1; --soft:var(--chip);
+  --radius:4px; --control-radius:3px; --shadow:none;
+  --poster:#222425; --poster-ink:#fff9f3; --poster-note:#e4d8ce;
+  --poster-rule:#b9a99a; --index-ink:#ff9a65; --button-ink:#fff;
+}
+html[data-theme=dark] {
+  --bg:#181a1b; --card:#232526; --text:#f5efe8; --muted:#c7bdb3;
+  --line:#4d4842; --accent:#ff9a65; --accent-2:#ffbc96;
+  --weak:#493126; --chip:#302e2b; --soft:var(--chip);
+  --poster:#222425; --poster-ink:#fff9f3; --poster-note:#e4d8ce;
+  --poster-rule:#a99b8d; --index-ink:#ff9a65; --button-ink:#2b170d;
+}
+
+#app > .top, #app > .nav {
+  background:var(--card); border-color:var(--line);
+  -webkit-backdrop-filter:none; backdrop-filter:none;
+}
+#app > .top h1 {font-weight:780;}
+#app > .top h1 .sub {border-radius:2px;}
+#app > .nav a {position:relative; border-radius:0;}
+#app > .nav a.on {background:var(--weak); color:var(--accent);}
+#app > .nav a.on::after {
+  content:''; position:absolute; top:0; left:calc(50% - 11px);
+  width:22px; height:2px; background:var(--accent);
+}
+#app > .nav a:focus-visible {outline-offset:-2px;}
+@media (min-width:720px) {
+  #app > .nav::before {content:"∠"; background:var(--poster); color:var(--index-ink); border-radius:3px;}
+  #app > .nav a.on::after {top:0; bottom:0; left:0; width:2px; height:auto;}
+}
+
+/* Dashboard: a cover sheet, a single metric strip, and ruled index rows. */
+.dashboard .dash-hero {
+  background:var(--poster); color:var(--poster-ink);
+  min-height:216px; border:1px solid var(--poster); border-radius:var(--radius);
+}
+.dashboard .dash-hero {min-height:0; padding:17px 16px 16px; border-top:2px solid var(--index-ink);}
+.dashboard .hero-plot {position:absolute; right:0; top:0; width:65%; height:100%; opacity:.85; pointer-events:none;}
+.dashboard .hero-kicker {color:var(--index-ink); letter-spacing:.12em; font-size:11px;}
+.dashboard .hero-copy h2 {font-size:23px; letter-spacing:.03em; margin:4px 0 9px;}
+.dashboard .hero-copy {width:100%;}
+.dashboard .hero-copy .resume-tile {display:block; color:var(--poster-ink); background:#222425e8; border-color:#716354; max-width:380px; padding:7px 9px; margin-bottom:9px;}
+.dashboard .hero-copy .resume-tile small {color:var(--poster-note); margin-bottom:5px;}
+.dashboard .hero-copy .resume-tile .meter {background:#554d44;}
+.dashboard .hero-copy .resume-tile .meter i {background:#ff9a65;}
+.dashboard .hero-actions {margin:0;}
+.dashboard .hero-primary, .dashboard .hero-secondary, .dashboard .dash-random {
+  min-height:44px; border-radius:var(--control-radius);
+}
+.dashboard .hero-primary {background:#ff9a65; border-color:#ff9a65; color:#26150f;}
+.dashboard .hero-secondary {background:transparent; border-color:var(--poster-rule); color:var(--poster-ink);}
+.dashboard .hero-secondary:active {background:#ffffff21;}
+.dashboard .dash-stats {
+  gap:1px; overflow:hidden; background:var(--line); border:1px solid var(--line);
+  border-radius:var(--radius);
+}
+.dashboard .dash-stat {background:var(--card); border:0; border-radius:0;}
+.dashboard .dash-stat b {color:var(--accent); letter-spacing:0;}
+.dashboard .dash-panel {border-top:2px solid var(--accent); padding-top:8px;}
+.dashboard .dash-panel h3 {padding-inline:2px;}
+.dashboard .dash-link {
+  border:0; border-bottom:1px solid var(--line); border-radius:0; margin:0;
+}
+.dashboard .dash-link:active, .dashboard .resume-tile:active {background:var(--chip);}
+.dashboard .dash-icon, .study-shelf-item .dash-icon {width:38px; height:38px; border-radius:3px;}
+.dashboard .dash-icon .ui-icon, .study-shelf-item .dash-icon .ui-icon {width:22px; height:22px;}
+#app > .nav a .ui-icon {width:23px; height:23px;}
+.dashboard .resume-tile {border:1px solid var(--line); border-left:3px solid var(--accent); border-radius:var(--radius);}
+.dashboard .dash-random {margin-top:10px;}
+.dashboard .dash-stat {padding:8px 7px;}
+.dashboard .dash-stat b {font-size:clamp(14px,4vw,20px);}
+@media (min-width:600px) {.dashboard .dash-hero {padding:18px 22px;}}
+
+/* Reuse the same corners for controls, content panels and auxiliary dialogs. */
+.btn, .btn.small, .iconbtn, .opt, .map-number, .setrow .segmented,
+.segmented button, .searchbox input, .tag, .qno, .qsec, .row .badge, .gochip,
+#app .entry .ico, .map-pager .btn, .study-del, .state-label, .stat-kpi .i {
+  border-radius:var(--control-radius);
+}
+.btn.primary, html[data-theme=dark] .btn.primary {color:var(--button-ink);}
+.study-kpis, .answerchip, .study-finished, .review-placeholder, .ovbox, .toast,
+.export-window, .qr-window {border-radius:var(--radius);}
+.meter, .meter > i {border-radius:1px;}
+body[data-route="me"] .sec-title {color:var(--accent);}
+body[data-route="me"] .setrow .btn {min-height:44px;}
+body[data-route="me"] [data-act="clear-progress"] {color:var(--bad);}
+
+/* Reading workspace: slim rules separate the toolbar, problem and review. */
+.study-main .study-toolbar {
+  margin-top:0; padding:6px 8px; border:1px solid var(--line);
+  border-radius:var(--radius); background:var(--card);
+}
+.study-main .study-count {padding:3px 8px; border-left:2px solid var(--accent); background:var(--chip);}
+.study-main .study-count b {color:var(--accent);}
+.study-main .study-step .btn, .study-main .study-actions .btn {min-height:44px;}
+.study-main .study-question {border-top:3px solid var(--accent);}
+.study-main .study-section-head, .study-main .review-head {padding-bottom:10px; border-bottom:1px solid var(--line);}
+.study-main .review-placeholder {border-style:solid;}
+.study-main .study-actions .ai-entry {background:var(--weak); color:var(--accent);}
+@media (max-width:355px) {
+  .study-main .study-toolbar {padding-inline:5px; gap:5px;}
+  .study-main .study-count {padding-inline:5px;}
+  .study-main .study-step {gap:4px;}
+}
+
+/* AI: document-like transcript instead of rounded chat bubbles. */
+.ai-workspace .ai-welcome, .ai-workspace .ai-message {border-radius:var(--radius);}
+.ai-workspace .ai-welcome {background:var(--card); border-top:3px solid var(--accent);}
+.ai-workspace .ai-mark {border-radius:3px;}
+.ai-workspace .ai-user {border:1px solid var(--line); border-right:3px solid var(--accent);}
+.ai-workspace .ai-assistant {border-left:3px solid var(--line);}
+.ai-workspace .ai-author {margin-bottom:6px; letter-spacing:.025em;}
+.ai-workspace .ai-input-row {
+  padding:4px; border:1px solid var(--line); border-radius:var(--radius); background:var(--bg);
+}
+.ai-workspace .ai-input-row:focus-within {border-color:var(--accent);}
+.ai-workspace .ai-input {background:transparent; border:0; border-radius:var(--control-radius);}
+.ai-workspace .ai-input:focus-visible {outline-offset:-2px;}
+.ai-workspace .ai-effort, .ai-workspace .ai-message-body pre,
+.ai-workspace .ai-message-body blockquote {border-radius:var(--control-radius);}

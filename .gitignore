@@ -1,0 +1,15 @@
+*.apk
+*.keystore
+*.jks
+*.sqlite
+*.sqlite-*
+*.db
+*.pdf
+*.tgz
+.env
+.env.*
+__pycache__/
+android/signing/
+android/studio-out/
+dist/
+sdk/
