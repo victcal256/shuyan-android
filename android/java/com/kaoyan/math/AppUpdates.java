@@ -125,7 +125,7 @@ final class AppUpdates {
             verify(new File(activity.getCacheDir(), APK), release);
             if (Build.VERSION.SDK_INT >= 26 && !activity.getPackageManager().canRequestPackageInstalls()) {
                 new AlertDialog.Builder(activity).setTitle("授权安装更新")
-                    .setMessage("请在系统设置中允许数研工坊安装应用，返回后继续安装。")
+                    .setMessage("请在系统设置中允许本应用安装更新，返回后继续安装。")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("打开设置", new DialogInterface.OnClickListener() {
                         @Override public void onClick(DialogInterface dialog, int button) { openInstallSettings(release); }

@@ -268,8 +268,8 @@
   homeHTML = function () {
     var randomLabel = '随机练 ' + Math.min(totalQ(), 10) + ' 题';
     var st = stats(), tq = totalQ(), has = activeStudy(), incomplete = has && studyCount() < study.items.length;
-    var h = topbar('数研工坊', '考研数学') + '<main class="main dashboard">';
-    h += '<section class="dash-hero"><div class="hero-copy"><span class="hero-kicker">练习台</span>' +
+    var h = topbar('考研数学练习台', '') + '<main class="main dashboard">';
+    h += '<section class="dash-hero"><div class="hero-copy">' +
       '<h2>' + (has ? (incomplete ? '继续练习' : '上次练习') : '开始练习') + '</h2>';
     if (has) h += '<a class="resume-tile" href="#/practice" data-go="#/practice"><b>' + esc(study.title) + '</b><small>已答 ' + studyCount() + ' / ' + study.items.length + ' 题 · 停在第 ' + (study.pos + 1) + ' 题</small><span class="meter" role="progressbar" aria-label="练习进度" aria-valuenow="' + studyCount() + '" aria-valuemax="' + study.items.length + '"><i style="width:' + (studyCount() * 100 / study.items.length) + '%"></i></span></a>';
     h += '<div class="hero-actions">' +

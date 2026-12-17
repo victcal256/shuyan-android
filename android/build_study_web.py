@@ -90,7 +90,7 @@ def local_katex_css():
 
 
 def build(original, bank):
-    template = read_text('index.template.html').replace(',maximum-scale=1','').replace('考研数学真题 · 刷题','数研工坊 · 考研数学').replace('#f4f5f7','#f3f0ea')
+    template = read_text('index.template.html').replace(',maximum-scale=1','').replace('#f4f5f7','#f3f0ea')
     template = change(template, '<script>/*__APP_JS__*/</script>', '<script>/*__KATEX_JS__*/</script>\n<script>/*__APP_JS__*/</script>')
     template = change(template, '<script>/*__APP_JS__*/</script>', '<script>/*__QR_JS__*/</script>\n<script>/*__APP_JS__*/</script>')
     aliases = json.dumps(build_random_aliases(bank), ensure_ascii=True, separators=(',', ':')).replace('<', '\\u003c')
