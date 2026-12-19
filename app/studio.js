@@ -23,7 +23,7 @@
     if (h.indexOf('#/search') === 0) return 'search';
     if (h.indexOf('#/sec/') === 0) return 'chapter';
     if (h.indexOf('#/tag/') === 0 || h.indexOf('#/track/') === 0) return 'topic';
-    if (h.indexOf('#/random') === 0) return 'random';
+    if (h.indexOf('#/random') === 0 || h === '#/' || h === '#/home') return 'random';
     return 'custom';
   }
   function studyMeta(it) {
@@ -103,6 +103,9 @@
     StudyDB.endSession(study.sessionId, status || 'interrupted');
   }
   var ICON = {
+    shuffle:'<path d="M3 6h3c4 0 7 12 11 12h4m-3-3 3 3-3 3M3 18h3c1.4 0 2.7-1.4 4-3.3m4-5.4C15.3 7.4 16.6 6 18 6h3m-3-3 3 3-3 3"/>',
+    lists:'<path d="M9 5h11M9 12h11M9 19h11M3 5l1 1 2-2M3 12l1 1 2-2M3 19l1 1 2-2"/>',
+    pencil:'<path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',
     home:'<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
     papers:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/>',
     tags:'<rect x="3" y="3" width="6" height="6" rx="1.3"/><rect x="15" y="3" width="6" height="6" rx="1.3"/><rect x="9" y="15" width="6" height="6" rx="1.3"/><path d="M6 9v3h12V9m-6 3v3"/>',
@@ -187,17 +190,17 @@
     clockFinish();
     study = next; savedStudies = nextSaved;
     studyOpen = false; studyMap = false; studyFromShelf = fromShelf;
-    if (fromShelf) SCROLL['/practice'] = 0;
+    SCROLL['/practice'] = 0;
     openStudy();
   }
-  function launchStudy(items, title, back) {
+  function launchStudy(items, title, back, source) {
     var seen = {};
     items = items.filter(function (it) {
       if (!validItem(it) || seen[studyId(it)]) return false;
       seen[studyId(it)] = 1; return true;
     });
     if (!items.length) { toast('没有符合条件的题目'); return; }
-    var next = { items: items, title: title, back: back, results: {}, pos: 0, qTimes: {}, sessionIds: [], source: studySource(back), createdAt: Date.now() };
+    var next = { items: items, title: title, back: back, results: {}, pos: 0, qTimes: {}, sessionIds: [], source: source || studySource(back), createdAt: Date.now() };
     switchStudy(next, study ? [study].concat(savedStudies) : savedStudies, false);
   }
   function resumeSavedStudy(index) {
@@ -207,14 +210,24 @@
     if (study) rest.unshift(study);
     switchStudy(savedStudies[index], rest, true);
   }
+  var shelfFilter = 'all';
+  function missedItems(list) {
+    return list.items.filter(function (it) {
+      var rec = list.results[studyId(it)];
+      return rec && rec.r < 0;
+    });
+  }
   function studyShelfHTML() {
     var rows = [], at = Date.now(), lists = [study].concat(savedStudies).filter(validStudy);
+    if (!lists.length) shelfFilter = 'all';
     var attempts = lists.some(function (l) { return !Array.isArray(l.sessionIds); }) ? StudyDB.attemptList() : [];
     var sessions = new Map(StudyDB.sessionList().map(function (s) { return [s.id, s]; }));
     function card(list, index) {
       if (!validStudy(list)) return;
       var total = list.items.length, done = studyCount(list);
-      var correct = Object.keys(list.results).filter(function (id) { return list.results[id].r > 0; }).length;
+      if (shelfFilter === 'pending' && done >= total) return;
+      if (shelfFilter === 'finished' && done < total) return;
+      var missed = missedItems(list).length, correct = done - missed;
       var duration = 0, timed = false;
       studySessionIds(list, attempts).forEach(function (id) {
         var session = sessions.get(id);
@@ -225,7 +238,9 @@
       var title = esc(list.title || '练习题单');
       rows.push('<li class="study-shelf-card"><article class="study-shelf-item">' +
         '<header><span class="dash-icon">' + studioIcon('papers') + '</span><div class="dash-copy"><b>' + title +
-        '</b><small>' + (index === -1 ? '当前题单 · ' : '') + '停在第 ' + (list.pos + 1) + ' 题</small></div></header>' +
+        '</b><small>' + (index === -1 ? '当前题单 · ' : '') + (done === total ? '已完成' : '停在第 ' + (list.pos + 1) + ' 题') +
+        (list.createdAt ? ' · ' + studyDataWhen(list.createdAt) : '') + '</small></div>' +
+        '<button class="iconbtn" data-act="study-rename" data-index="' + index + '" aria-label="重命名题单">' + studioIcon('pencil') + '</button></header>' +
         '<dl class="study-shelf-metrics"><div><dt>完成度</dt><dd>' + done + ' / ' + total + ' 题</dd></div>' +
         '<div><dt>正确率</dt><dd>' + studyDataPct(correct, done) + '</dd></div>' +
         '<div><dt>总用时</dt><dd>' + (timed ? studyDataTime(duration) : done ? '—' : '0 秒') + '</dd></div></dl>' +
@@ -233,14 +248,42 @@
         '"><i style="width:' + (done * 100 / total) + '%"></i></span>' +
         '<footer><button type="button" class="btn study-shelf-status" data-act="study-resume" data-index="' + index + '">' +
         (done >= total ? '回看题单' : '继续练习') + studioIcon('arrow') +
-        '</button><button type="button" class="btn study-shelf-delete" data-act="study-delete" data-index="' + index +
+        '</button>' + (missed ? '<button class="btn" data-act="study-retry" data-index="' + index + '">重练错题 ' + missed + '</button>' : '') +
+        '<button type="button" class="btn study-shelf-delete" data-act="study-delete" data-index="' + index +
         '" aria-label="删除题单：' + title + '">' + studioIcon('trash') + '删除</button></footer></article></li>');
     }
     card(study, -1);
     savedStudies.forEach(card);
-    return topbar('已保存题单', rows.length + ' 组', '#/') + '<main class="main study-shelf">' +
-      (rows.length ? '<ul class="study-shelf-list">' + rows.join('') + '</ul>' : '<div class="surface">还没有题单，先开始一组练习吧。</div>') +
+    var filters = [['all','全部'], ['pending','进行中'], ['finished','已完成']];
+    var controls = '<div class="shelf-filter" role="group" aria-label="筛选题单">' + filters.map(function (item) {
+      return '<button data-act="study-filter" data-v="' + item[0] + '" aria-pressed="' +
+        (shelfFilter === item[0]) + '">' + item[1] + '</button>';
+    }).join('') + '</div>';
+    return topbar('已保存题单', lists.length + ' 组', '#/') + '<main class="main study-shelf">' +
+      (lists.length ? controls : '') +
+      (rows.length ? '<ul class="study-shelf-list">' + rows.join('') + '</ul>' :
+        '<div class="surface">' + (lists.length ? '这个分类下还没有题单。' : '还没有题单，先开始一组练习吧。') + '</div>') +
       '</main>' + navbar('home');
+  }
+  function renameList(list) {
+    if (!validStudy(list)) return;
+    var name = prompt('题单名称（最多 40 字）', list.title || '');
+    if (name === null) return;
+    name = name.trim();
+    if (!name || Array.from(name).length > 40) { toast('请输入 1 到 40 个字'); return; }
+    var previous = list.title;
+    list.title = name;
+    if (!writeStudies(study, savedStudies)) {
+      list.title = previous;
+      toast('保存失败，请检查本机存储空间。');
+      return;
+    }
+    refreshStudy(false);
+  }
+  function retryMissed(list) {
+    if (!validStudy(list)) return;
+    var name = String(list.title || '题单').replace(/^错题重练 · /, '');
+    launchStudy(missedItems(list), '错题重练 · ' + name, '#/study-lists', 'wrong');
   }
   function deleteSavedStudy(index) {
     var current = index === -1, list = current ? study : savedStudies[index];
@@ -265,32 +308,104 @@
   function buildArm(label, act, cls) {
     return '<button class="btn ' + (cls || '') + '" data-act="' + act + '">' + label + '</button>';
   }
+  function deskIllustration() {
+    // A family of tilted ellipses visualises the cross-sections of a torus.
+    var lines = '';
+    for (var i = 0; i < 42; i++) {
+      var angle = i * Math.PI / 21;
+      var x = 97 + 61 * Math.cos(angle), y = 78 + 32 * Math.sin(angle);
+      lines += '<ellipse cx="' + x.toFixed(1) + '" cy="' + y.toFixed(1) +
+        '" rx="26" ry="35" transform="rotate(' + Math.round(28 * Math.sin(2 * angle)) +
+        ' ' + x.toFixed(1) + ' ' + y.toFixed(1) + ')"/>';
+    }
+    return '<svg class="hero-plot" viewBox="0 0 192 158" aria-hidden="true" focusable="false">' +
+      '<g transform="rotate(-32 97 78)" fill="none" stroke-width=".85" stroke="currentColor">' + lines + '</g></svg>';
+  }
+  function todayHTML() {
+    var today = new Date();
+    today.setHours(0, 0, 0, 0);
+    var tomorrow = new Date(today);
+    tomorrow.setDate(today.getDate() + 1);
+    var report = StudyStats.report({ from: today.getTime(), to: tomorrow.getTime(), bucket: 'day' }).kpis;
+    var done = report.total, goal = sets.goal;
+    return '<section class="day-plan"><header><b>今日练习</b><label>目标' +
+      '<select data-act="study-goal" aria-label="每日作答目标">' + [5, 10, 15, 20, 30].map(function (n) {
+        return '<option value="' + n + '"' + (n === goal ? ' selected' : '') + '>' + n + ' 次</option>';
+      }).join('') + '</select></label></header>' +
+      '<a href="#/stats/7" data-go="#/stats/7"><span class="day-total">已答 <b>' + done +
+      '</b> 次 · ' + studyDataTime(report.durationMs) + '</span><span>学习统计 ' + studioIcon('arrow') + '</span></a>' +
+      '<span class="meter" role="progressbar" aria-label="今日作答目标" aria-valuenow="' + Math.min(done, goal) +
+      '" aria-valuemax="' + goal + '"><i style="width:' + Math.min(100, done * 100 / goal) + '%"></i></span></section>';
+  }
   homeHTML = function () {
+    var has = activeStudy(), done = has ? studyCount() : 0;
+    var complete = has && done >= study.items.length;
     var randomLabel = '随机练 ' + Math.min(totalQ(), 10) + ' 题';
-    var st = stats(), tq = totalQ(), has = activeStudy(), incomplete = has && studyCount() < study.items.length;
     var h = topbar('考研数学练习台', '') + '<main class="main dashboard">';
-    h += '<section class="dash-hero"><div class="hero-copy">' +
-      '<h2>' + (has ? (incomplete ? '继续练习' : '上次练习') : '开始练习') + '</h2>';
-    if (has) h += '<a class="resume-tile" href="#/practice" data-go="#/practice"><b>' + esc(study.title) + '</b><small>已答 ' + studyCount() + ' / ' + study.items.length + ' 题 · 停在第 ' + (study.pos + 1) + ' 题</small><span class="meter" role="progressbar" aria-label="练习进度" aria-valuenow="' + studyCount() + '" aria-valuemax="' + study.items.length + '"><i style="width:' + (studyCount() * 100 / study.items.length) + '%"></i></span></a>';
-    h += '<div class="hero-actions">' +
-      (has ? '<a class="hero-primary" href="#/practice" data-go="#/practice">' + (incomplete ? '返回题目' : '回看题单') + studioIcon('arrow') + '</a>' : buildArm(randomLabel + ' ' + studioIcon('arrow'), 'studio-random', 'hero-primary')) +
-      '<a class="hero-secondary" href="#/papers" data-go="#/papers">浏览试卷</a></div></div>' +
-      '<svg class="hero-plot" aria-hidden="true" focusable="false" viewBox="0 0 230 160" preserveAspectRatio="xMaxYMid slice"><defs><pattern id="hero-grid" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M0 16V0H16" fill="none" stroke="#4e4e48"/></pattern><linearGradient id="hero-fade"><stop stop-color="#222425"/><stop offset="1" stop-color="#222425" stop-opacity="0"/></linearGradient></defs>' +
-      '<path d="M0 0H230V160H0Z" fill="url(#hero-grid)"/><g fill="none" stroke="#777269"><path d="M20 119H228M164 7V154M62 142Q157-35 224 139" stroke-dasharray="3 4"/></g><path d="M24 137C87 137 112 46 164 46S201 107 230 124" fill="none" stroke="#ff9a65" stroke-width="1.5"/><circle cx="164" cy="46" r="3" fill="#ff9a65"/><path d="M0 0H230V160H0Z" fill="url(#hero-fade)"/></svg></section>';
-    h += '<div class="dash-stats">' + [['已作答',st.done + ' / ' + tq],['已答对',st.ok],['待订正',wrongList().length]].map(function (s) {
-      return '<div class="dash-stat"><span>' + s[0] + '</span><b>' + s[1] + '</b></div>';
-    }).join('') + '</div>';
-    h += '<div class="dash-columns"><section class="dash-panel"><h3>开始刷题</h3>' +
-      dashboardLink('papers','按试卷练习', P.length + ' 套真题 · 可筛未做题','#/papers') +
-      dashboardLink('tags','按知识点练习','高数、线代、概率统计','#/tags') +
-      dashboardLink('search','搜索题目','支持知识点和题干关键词','#/search') + '</section>' +
-      '<section class="dash-panel"><h3>复习与续练</h3>';
-    h += dashboardLink('papers','已保存题单',(savedStudies.filter(validStudy).length + (has ? 1 : 0)) + ' 组 · 随时继续','#/study-lists') +
-      dashboardLink('wrong','错题本',wrongList().length + ' 题 · 可重新作答','#/wrong') +
+    h += '<section class="dash-hero">' + deskIllustration() + '<div class="hero-copy">' +
+      '<h2>' + (has ? (complete ? '上次练习' : '继续练习') : '开始练习') + '</h2>';
+    if (has) {
+      h += '<a class="resume-tile" href="#/practice" data-go="#/practice"><b>' + esc(study.title) +
+        '</b><small>已答 ' + done + ' / ' + study.items.length + ' 题 · ' +
+        (complete ? '已完成' : '停在第 ' + (study.pos + 1) + ' 题') + '</small></a>';
+    } else {
+      h += '<p>' + P.length + ' 套试卷 · ' + totalQ().toLocaleString('en-US') + ' 道真题</p>';
+    }
+    h += '<div class="hero-actions">' + (has ?
+      '<a class="hero-primary" href="#/practice" data-go="#/practice">' + (complete ? '回看题单' : '返回题目') + studioIcon('arrow') + '</a>' :
+      buildArm(randomLabel + studioIcon('arrow'), 'studio-random', 'hero-primary')) +
+      '<a class="hero-secondary" href="#/mix" data-go="#/mix">自选组卷</a></div></div></section>';
+    h += todayHTML();
+    h += '<div class="dash-columns"><section class="dash-panel"><h3>专项练习</h3>' +
+      dashboardLink('papers','历年试卷', P.length + ' 套 · 可只练未做题','#/papers') +
+      dashboardLink('tags','知识点','高数、线代、概率统计','#/tags') +
+      (has ? '<button class="dash-link quick-random" data-act="studio-random"><span class="dash-icon">' + studioIcon('shuffle') +
+        '</span><span class="dash-copy"><b>' + randomLabel + '</b><small>跨试卷抽题，自动去重</small></span>' + studioIcon('arrow') + '</button>' :
+        dashboardLink('search','搜索题目','按题干或知识点组题','#/search')) + '</section>' +
+      '<section class="dash-panel"><h3>复习与续练</h3>' +
+      dashboardLink('lists','已保存题单',(savedStudies.filter(validStudy).length + (has ? 1 : 0)) + ' 组','#/study-lists') +
+      dashboardLink('wrong','错题本',wrongList().length + ' 题待订正','#/wrong') +
       dashboardLink('star','我的收藏',availableFavorites().length + ' 题','#/favs');
-    if (has) h += buildArm(randomLabel, 'studio-random', 'dash-random');
     return h + '</section></div></main>' + navbar('home');
   };
+
+  var mix = { track: '', subject: '', scope: 'all', count: '10' };
+  var scopes = { all: '全部', pending: '未做题', wrong: '错题', favs: '收藏' };
+  function mixHTML() {
+    var pool = mix.subject ? secList(mix.subject).map(function (pair) {
+      return { pid: P[pair[0]].id, qi: pair[1] };
+    }) : allItems();
+    var tracks = Object.create(null);
+    P.forEach(function (paper) { tracks[paper.id] = paper.tr; });
+    var eligible = pool.filter(function (it) {
+      var id = studyId(it);
+      if (mix.track && tracks[it.pid] !== mix.track) return false;
+      if (mix.scope === 'pending') return !progress[id];
+      if (mix.scope === 'wrong') return progress[id] && progress[id].r < 0;
+      if (mix.scope === 'favs') return !!favSet[id];
+      return true;
+    });
+    var items = drawRandomItems(eligible, Number(mix.count));
+    ctx.list = { key: 'mix', items: items };
+    ctx.title = [TRACK_NAME[mix.track], mix.subject, mix.scope === 'all' ? '' : scopes[mix.scope]].filter(Boolean).join(' · ') || '自选组卷';
+    function choices(key, title, values) {
+      return '<fieldset><legend>' + title + '</legend><div>' + values.map(function (v) {
+        return '<button type="button" data-act="studio-mix" data-field="' + key + '" data-v="' + esc(v[0]) +
+          '" aria-pressed="' + (mix[key] === v[0]) + '">' + esc(v[1]) + '</button>';
+      }).join('') + '</div></fieldset>';
+    }
+    return topbar('自选组卷', '', '#/') + '<main class="main mix-page"><section class="surface">' +
+      choices('track','试卷类型', [['','不限']].concat(TRACKS.filter(function (tr) {
+        return P.some(function (p) { return p.tr === tr.k; });
+      }).map(function (tr) { return [tr.k, tr.t]; }))) +
+      choices('subject','科目', [['','不限']].concat(Object.keys(META.tagTree).map(function (name) { return [name, name]; }))) +
+      choices('scope','练习范围', Object.keys(scopes).map(function (key) { return [key, scopes[key]]; })) +
+      choices('count','题量', ['5','10','15','20'].map(function (n) { return [n, n + ' 题']; })) +
+      '<div class="mix-footer"><p role="status">' + (items.length ? '符合条件 ' + eligible.length + ' 题 · 去重后随机抽取 ' +
+        items.length + ' 题' : '没有符合条件的题目，请调整范围。') + '</p>' +
+      '<button class="btn primary" data-act="studio-start"' + (items.length ? '' : ' disabled') +
+      '>开始练习' + studioIcon('arrow') + '</button></div></section></main>' + navbar('home');
+  }
   var basePaper = paperHTML, baseTag = tagHTML, baseSec = secHTML, baseList = listHTML, baseSearch = searchHTML, baseRandom = randomHTML;
   function injectActions(html, title, opts) {
     var bar = '<section class="practice-entry"><div><strong>' + esc(title) + '</strong><small>逐题作答 · 退出后可从首页继续</small></div><div class="practice-entry-actions">' + opts + '</div></section>';
@@ -317,7 +432,7 @@
   };
   var baseUp = upHash;
   upHash = function () {
-    if (workingRoute() === '#/study-lists') return '#/';
+    if (workingRoute() === '#/study-lists' || workingRoute() === '#/mix') return '#/';
     if (workingRoute() === '#/practice') return studyFromShelf ? '#/study-lists' : (activeStudy() && study.back || '#/');
     return baseUp();
   };
@@ -330,12 +445,13 @@
     if (!activeStudy()) return topbar('单题练习', '', '#/') + '<main class="main"><p class="empty">还没有练习，请先选择一组题目。</p></main>' + navbar('home');
     var pos = study.pos, len = study.items.length, it = study.items[pos], p = paperById(it.pid), q = paperData(it.pid).q[it.qi];
     var id = studyId(it), rec = study.results[id], show = !!rec || studyOpen, auto = optionKey(q), favorite = !!favSet[id], done = studyCount();
-    var currentSession = ensureStudySession();
+    var currentSession = done < len ? ensureStudySession() : null;
     if (currentSession && currentSession.status === 'paused' && document.visibilityState !== 'hidden') {
       StudyDB.resumeSession(currentSession.id);
     }
-    clockSwitch(id);
-    var h = topbar(study.title, (pos + 1) + ' / ' + len, null, true) + '<main class="main study-main">';
+    if (done < len) clockSwitch(id);
+    else clockFinish();
+    var h = topbar(study.title, '', null, true) + '<main class="main study-main">';
     h += '<div class="study-toolbar"><div class="study-count"><b>' + (pos + 1) + ' / ' + len + '</b><span>已答 ' + done + ' 题</span></div>' +
       '<div class="study-step"><button class="btn" data-act="study-prev"' + (pos === 0 ? ' disabled' : '') + '>上一题</button>' +
       '<button class="btn ' + (pos < len - 1 ? 'primary' : '') + '" data-act="study-next"' + (pos === len - 1 ? ' disabled' : '') + '>下一题</button>' +
@@ -364,6 +480,7 @@
       if (!auto && !rec) review += '<div class="study-actions"><span class="muted">对照解析自评</span>' + buildArm('答对了', 'study-ok', 'grade-ok') + buildArm('答错了', 'study-bad', 'grade-bad') + '</div>';
     }
     h += '<section id="study-map" class="study-map surface' + (studyMap ? ' map-open' : '') + '"><h2>题号导航</h2><div class="meter" role="progressbar" aria-label="练习进度" aria-valuenow="' + done + '" aria-valuemax="' + len + '"><i style="width:' + done * 100 / len + '%"></i></div>';
+    if (done < len) h += buildArm('跳到下一道未答题', 'study-unanswered', 'find-unanswered');
     var start = Math.floor(pos / 24) * 24, end = Math.min(start + 24, len);
     h += '<div class="map-buttons">';
     for (var i = start; i < end; i++) {
@@ -373,8 +490,27 @@
     h += '</div><p class="map-legend"><span class="ok">● 答对</span><span class="bad">● 答错</span><span>○ 未答</span></p>';
     if (len > 24) h += '<div class="map-pager">' + (start > 0 ? '<button class="btn" data-act="study-jump" data-i="' + (start - 1) + '">上一组</button>' : '') + (end < len ? '<button class="btn" data-act="study-jump" data-i="' + end + '">下一组</button>' : '') + '</div>';
     h += '</section></div>' + review + '</aside></div>';
-    if (done === len) h += '<section class="study-finished" role="status"><b>本组练习完成</b> · 答对 ' + Object.keys(study.results).filter(function (k) { return study.results[k].r > 0; }).length + ' / ' + len + ' 题' + buildArm('返回来源','up') + '</section>';
+    if (done === len) {
+      var missed = missedItems(study).length;
+      h += '<section class="study-finished" role="status"><div><b>本组练习完成</b> · 答对 ' + (len - missed) +
+        ' / ' + len + ' 题 · 正确率 ' + studyDataPct(len - missed, len) + '</div>' +
+        (missed ? '<button class="btn primary" data-act="study-retry" data-index="-1">重练本组错题 ' + missed + '</button>' : '') +
+        buildArm('返回来源','up') + '</section>';
+    }
     return h + '</main>' + navbar('practice');
+  }
+  function recordCardAnswer(card, pid, qi, key, grade) {
+    var it = { pid: pid, qi: qi }, id = studyId(it), q = paperData(pid).q[qi];
+    var submitted = Date.now();
+    var result = StudyDB.recordAttempt({
+      qid: id, source: studySource(workingRoute().indexOf('#/q/') === 0 ? qParent : workingRoute()),
+      is_correct: grade > 0, submitted_at: submitted, meta: studyMeta(it),
+      answer: { selected: key, correct: optionKey(q) || null, type: key ? 'choice' : 'self' }
+    });
+    if (!result.ok) { toast('学习记录保存失败，请重试。'); return; }
+    progress[id] = { r: grade, k: key, t: submitted };
+    persist();
+    markCard(card, q, progress[id]);
   }
   function editStudyResult(key, grade) {
     var id = studyId(study.items[study.pos]);
@@ -423,7 +559,7 @@
     return true;
   }
   function studyVisibility(hidden) {
-    if (!study) return;
+    if (!study || studyCount() === study.items.length) return;
     if (hidden) {
       clockPause();
       if (study.sessionId) StudyDB.pauseSession(study.sessionId);
@@ -443,9 +579,29 @@
     if (!btn) return;
     var act = btn.getAttribute('data-act');
     if (act.indexOf('studio-') !== 0 && act.indexOf('study-') !== 0) return;
+    if (act === 'study-filter') {
+      shelfFilter = btn.getAttribute('data-v');
+      route();
+      return;
+    }
+    if (act === 'study-rename' || act === 'study-retry') {
+      var index = Number(btn.getAttribute('data-index'));
+      var list = index === -1 ? study : savedStudies[index];
+      if (act === 'study-rename') renameList(list);
+      else retryMissed(list);
+      return;
+    }
     if (act === 'study-resume') { resumeSavedStudy(Number(btn.getAttribute('data-index'))); return; }
     if (act === 'study-delete') { deleteSavedStudy(Number(btn.getAttribute('data-index'))); return; }
-    if (act === 'studio-random') { launchStudy(drawRandomItems(allItems(), 10), '随机练习', workingRoute()); return; }
+    if (act === 'studio-mix') {
+      var key = btn.getAttribute('data-field');
+      mix[key] = btn.getAttribute('data-v');
+      refreshStudy(false);
+      var selected = $('[data-field="' + key + '"][aria-pressed=true]');
+      if (selected) selected.focus({ preventScroll: true });
+      return;
+    }
+    if (act === 'studio-random') { launchStudy(drawRandomItems(allItems(), 10), '随机练习', workingRoute(), 'random'); return; }
     if (act === 'studio-start' || act === 'studio-pending') {
       if (!ctx.list) return;
       var items = ctx.list.items;
@@ -454,9 +610,24 @@
     }
     if (!activeStudy()) return;
     var it = study.items[study.pos], id = studyId(it), q = paperData(it.pid).q[it.qi];
-    if (act === 'study-prev' || act === 'study-next' || act === 'study-jump') {
-      var p = act === 'study-jump' ? Number(btn.getAttribute('data-i')) : study.pos + (act === 'study-next' ? 1 : -1);
-      if (p >= 0 && p < study.items.length && p !== study.pos) { study.pos = p; studyOpen = false; studyMap = false; saveStudy(); route(); }
+    if (act === 'study-prev' || act === 'study-next' || act === 'study-jump' || act === 'study-unanswered') {
+      var p = study.pos;
+      if (act === 'study-unanswered') {
+        for (var step = 1; step <= study.items.length; step++) {
+          p = (study.pos + step) % study.items.length;
+          if (!study.results[studyId(study.items[p])]) break;
+        }
+      } else if (act === 'study-jump') p = Number(btn.getAttribute('data-i'));
+      else p += act === 'study-next' ? 1 : -1;
+      if (p >= 0 && p < study.items.length && (p !== study.pos || studyMap)) {
+        clockFinish();
+        study.pos = p;
+        studyOpen = false;
+        studyMap = false;
+        SCROLL['/practice'] = 0;
+        saveStudy();
+        route();
+      }
     } else if (act === 'study-reveal') { studyOpen = true; refreshStudy(true); }
     else if (act === 'study-map') {
       if (window.matchMedia && matchMedia('(min-width:940px)').matches) {

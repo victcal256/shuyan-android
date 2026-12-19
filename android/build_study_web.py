@@ -90,7 +90,7 @@ def local_katex_css():
 
 
 def build(original, bank):
-    template = read_text('index.template.html').replace(',maximum-scale=1','').replace('#f4f5f7','#f3f0ea')
+    template = read_text('index.template.html').replace(',maximum-scale=1','').replace('#f4f5f7','#f5f5f8')
     template = change(template, '<script>/*__APP_JS__*/</script>', '<script>/*__KATEX_JS__*/</script>\n<script>/*__APP_JS__*/</script>')
     template = change(template, '<script>/*__APP_JS__*/</script>', '<script>/*__QR_JS__*/</script>\n<script>/*__APP_JS__*/</script>')
     aliases = json.dumps(build_random_aliases(bank), ensure_ascii=True, separators=(',', ':')).replace('<', '\\u003c')
@@ -111,7 +111,7 @@ def build(original, bank):
         ("    if (parts.length === 0) { h = homeHTML(); active = 'home'; }", "    if (parts[0] !== 'practice' && qClock.active) studyVisibility(true);\n    if (parts[0] === 'practice') { h = practiceHTML(); active = 'practice'; }\n    else if (parts[0] === 'study-lists') { h = studyShelfHTML(); active = 'home'; }\n    else if (parts.length === 0) { h = homeHTML(); active = 'home'; }"),
         ("确定清空所有做题记录与错题本？收藏会保留。", "确定清空做题进度、错题本和所有已保存题单？收藏会保留。"),
         ("progress = {}; persist(); route();", "if (clearStudy()) { progress = {}; persist(); route(); }"),
-        ("t === 'dark' ? '#0f1115' : '#f4f5f7'", "t === 'dark' ? '#181a1b' : '#f3f0ea'"),
+        ("t === 'dark' ? '#0f1115' : '#f4f5f7'", "t === 'dark' ? '#101522' : '#f5f5f8'"),
         ("  function applyTheme() {", "  window.__systemTheme = applyTheme;\n  function applyTheme() {"),
         ("if (t === 'auto') t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';", "if (t === 'auto') {\n      var dark = window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches;\n      try { if (window.Native && window.Native.isSystemDark) dark = window.Native.isSystemDark(); } catch (e) {}\n      t = dark ? 'dark' : 'light';\n    }"),
         ('<button class="iconbtn back"', '<button class="iconbtn back" aria-label="返回"'),

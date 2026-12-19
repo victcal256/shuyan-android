@@ -433,7 +433,7 @@
       var recent = all.slice().sort(function (a, b) {
         return (Number(a.submitted_at) || 0) - (Number(b.submitted_at) || 0) || (a.created_at || 0) - (b.created_at || 0);
       }).slice(-5).reverse().map(function (a) {
-        return { qid: a.qid, ok: !!a.is_correct, at: a.submitted_at, source: a.source, duration: a.duration_ms, number: a.attempt_number };
+        return { id: a.id, qid: a.qid, ok: !!a.is_correct, at: a.submitted_at, source: a.source, duration: a.duration_ms, number: a.attempt_number };
       });
       return { total: all.length, correct: correct, first: first.length, firstCorrect: firstCorrect,
         repeat: all.length - first.length, legacy: db.attempts.length - all.length,
@@ -623,7 +623,7 @@
     if (labels.some(function (p) { return p[0] === period; })) statView.period = period;
     period = statView.period;
     var opts = statOptions(), report = StudyStats.report(opts), k = report.kpis;
-    var h = topbar('学习统计', '', '#/me') + '<main class="main stat-page">';
+    var h = topbar('学习统计', '', statsParent) + '<main class="main stat-page">';
     h += '<div class="stat-range"><div class="stat-seg stat-period" role="group" aria-label="统计范围">' + labels.map(function (p) {
       var selected = p[0] === period;
       return '<button type="button" data-act="stat-period" data-v="' + p[0] + '" aria-pressed="' + selected +
@@ -664,22 +664,38 @@
         '</span><span>' + peak / 2 + suffix + '</span><span>0' + suffix + '</span></div>' +
         '<div class="stat-bars" role="list" aria-label="' + (accuracy ? '正确率' : '作答次数') +
         '" style="--bar-count:' + bars.length + '">';
-      bars.forEach(function (b) {
+      var selected = bars.length - 1, detail = '';
+      while (selected > 0 && !bars[selected].total) selected--;
+      bars.forEach(function (b, i) {
         var d = new Date(b.from);
         var label = report.bucket === 'month' ? String(d.getFullYear()).slice(2) + '/' + (d.getMonth() + 1) :
           (d.getMonth() + 1) + '/' + d.getDate();
         var value = accuracy ? (b.total ? Math.round(b.accuracy * 100) : null) : b.total;
         var display = value === null ? '—' : value + suffix;
-        var description = accuracy ? (b.total ? '正确率 ' + display + '，答对 ' + b.correct + ' / ' + b.total + ' 次' : '无作答') :
-          '作答 ' + b.total + ' 次';
-        h += '<div class="stat-bar-col" role="listitem" aria-label="' + b.key + ' ' + description + '" title="' + description + '">' +
-          '<div class="stat-bar-track"><span' + (value ? ' class="filled"' : '') + ' style="--bar-height:' + (value || 0) * 100 / peak + '%"><b>' +
-          display + '</b></span></div><small>' + label + '</small></div>';
+        var description = b.key + (report.bucket === 'day' ? '' : ' 起') + ' · ' +
+          (b.total ? '作答 ' + b.total + ' 次，答对 ' + b.correct + ' 次' : '暂无作答');
+        if (i === selected) detail = description;
+        h += '<div class="stat-bar-col" role="listitem"><button type="button" data-act="stat-bar" aria-pressed="' +
+          (i === selected) + '" aria-label="' + description + '">' +
+          '<span class="stat-bar-track"><span' + (value ? ' class="filled"' : '') + ' style="--bar-height:' + (value || 0) * 100 / peak + '%"><b>' +
+          display + '</b></span></span><small>' + label + '</small></button></div>';
       });
-      h += '</div></div>';
+      h += '</div></div><p class="stat-detail" aria-live="polite">' + detail + '</p>';
       if (bars.length < report.buckets.length) h += '<p class="stat-note">图中显示最近 12 个时段。</p>';
     } else h += '<p class="stat-empty">这段时间还没有作答。</p>';
     h += '</section>';
+    var subjects = Object.keys(report.subjects).sort(function (a, b) { return report.subjects[b] - report.subjects[a]; });
+    if (subjects.length) {
+      h += '<section class="stat-block subject-review"><h2>练习分布</h2>';
+      subjects.forEach(function (subject) {
+        var count = report.subjects[subject];
+        var link = META.tagTree[subject] ? '#/sec/' + encodeURIComponent(subject) : '';
+        var row = '<b>' + esc(TRACK_NAME[subject] || subject) + '</b><span class="meter"><i style="width:' +
+          count * 100 / k.questions + '%"></i></span><span>' + count + ' 题</span>';
+        h += link ? '<a href="' + link + '" data-go="' + link + '">' + row + studioIcon('arrow') + '</a>' : '<div>' + row + '</div>';
+      });
+      h += '</section>';
+    }
     if (report.unknown.legacy || report.unknown.missingSubmittedAt) {
       h += '<p class="stat-note">统计范围按正式作答的提交日期计算。早期记录和无提交时间的记录未纳入。</p>';
     }

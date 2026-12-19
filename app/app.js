@@ -16,7 +16,12 @@
   function save(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { } }
   var progress = load('km.progress', {});   // qid -> {r:1|-1,k:'B',t:ts}
   var favs = load('km.favs', []);           // array of qid
-  var sets = { theme: (load('km.sets', {}) || {}).theme || 'auto' };
+  var preferences = load('km.sets', {}) || {};
+  var sets = {
+    theme: preferences.theme || 'auto',
+    reading: [16, 18, 20].indexOf(preferences.reading) >= 0 ? preferences.reading : 16,
+    goal: [5, 10, 15, 20, 30].indexOf(preferences.goal) >= 0 ? preferences.goal : 10
+  };
   var favSet = {};
   favs.forEach(function (x) { favSet[x] = 1; });
 
@@ -83,6 +88,7 @@
   var TAB_LAST = { papers: '#/papers', tags: '#/tags', search: '#/search', me: '#/me' };
   var SCROLL = {};              // hash -> scrollY，切 tab 回来时还原位置
   var lastHash = '';
+  var statsParent = '#/me';
   var qParent = '#/papers';     // 单题页的上一级
 
   function sectionOf(h) {
@@ -106,6 +112,7 @@
     if (p === 'tag' || p === 'random-tag') return '#/tags';
     if (p === 'sec') return '#/tags';
     if (p === 'random-sec') return '#/sec/' + parts[1] + (parts[2] ? '/' + parts[2] : '');
+    if (p === 'stats') return statsParent;
     if (p === 'favs' || p === 'wrong') return '#/me';
     if (p === 'random-all') return '#/home';
     return '#/home';
@@ -250,7 +257,6 @@
     var tree = META.tagTree;
     var h = topbar('知识点 / 章节', '', '');
     h += '<div class="main">';
-    h += '<p class="muted" style="font-size:12.5px;margin:0 4px 12px">每道题下方的标签整理成三级目录，点进去就是跨年份的同知识点题目，适合专项刷。</p>';
     h += '<div class="tree">';
     Object.keys(tree).forEach(function (l1) {
       var c1 = 0;
@@ -276,6 +282,21 @@
     return h;
   }
 
+  // Keep the complete selection for practice, but mount formula-heavy cards in batches.
+  var cardBatch = 24;
+  var visibleCards = Object.create(null);
+  function browseCards(start) {
+    var items = ctx.list.items;
+    var end = Math.min(items.length, start ? start + cardBatch : (visibleCards[ctx.list.key] || cardBatch));
+    visibleCards[ctx.list.key] = end;
+    var html = items.slice(start, end).map(function (item) {
+      return qCard(item.pid, item.qi, true);
+    }).join('');
+    if (end < items.length) {
+      html += '<button class="btn more-cards" data-act="more-cards">继续加载 · 已显示 ' + end + ' / ' + items.length + ' 题</button>';
+    }
+    return html;
+  }
   function tagHTML(l1, l2, l3) {
     var list = (META.tagList[l1] && META.tagList[l1][l2] && META.tagList[l1][l2][l3]) || [];
     ctx.list = { key: 'tag:' + l1 + l2 + l3, items: list.map(function (x) { return { pid: P[x[0]].id, qi: x[1] }; }) };
@@ -286,7 +307,7 @@
       '<button class="btn small primary" data-go="#/random-tag/' + encodeURIComponent(l1) + '/' + encodeURIComponent(l2) + '/' + encodeURIComponent(l3) + '">⟳ 随机练 10 题</button>' +
       '</div>';
     if (!list.length) h += '<p class="empty">这个知识点暂时没有题目</p>';
-    list.forEach(function (x) { h += qCard(P[x[0]].id, x[1], true); });
+    h += browseCards(0);
     h += '</div>' + navbar('tags');
     return h;
   }
@@ -319,7 +340,7 @@
       (l2 ? '<span class="muted" style="font-size:12px">本节共 ' + list.length + ' 题，按年份排列</span>' : '<span class="muted" style="font-size:12px">包含下面所有章节</span>') +
       '</div>';
     if (!list.length) h += '<p class="empty">这一节暂时没有题目</p>';
-    list.forEach(function (x) { h += qCard(P[x[0]].id, x[1], true); });
+    h += browseCards(0);
     h += '</div>' + navbar('tags');
     return h;
   }
@@ -338,12 +359,14 @@
     var qn = q.replace(/\s+/g, "");
     if (qn.length < 1) return '<p class="empty">输入关键词开始搜索<br><small>支持题目内容与标签匹配</small></p>';
     var idx = searchIndex(), hits = [];
-    for (var i = 0; i < idx.length && hits.length < 400; i++) {
+    for (var i = 0; i < idx.length; i++) {
       if (idx[i][2].toLowerCase().indexOf(qn) >= 0) hits.push(idx[i]);
     }
     if (!hits.length) return '<p class="empty">没有找到「' + esc(searchState.q) + '」</p>';
     var lim = Math.min(hits.length, searchState.limit);
-    var h = '<div class="sec-title">找到 ' + hits.length + ' 题' + (hits.length > lim ? '，显示前 ' + lim : '') + '</div>';
+    var h = '<div class="search-summary"><span>找到 ' + hits.length + ' 题' +
+      (hits.length > lim ? '，已显示 ' + lim + ' 题' : '') + '</span>' +
+      buildArm('练习这 ' + lim + ' 题', 'studio-start', 'primary') + '</div>';
     for (var j = 0; j < lim; j++) {
       var pi = hits[j][0], qi = hits[j][1], p = P[pi];
       var stemText = (hits[j][3] || hits[j][2]).slice(0, 190);
@@ -382,6 +405,12 @@
       '<div class="setrow"><span>主题</span><span class="segmented"><button data-act="sets-theme" data-v="auto" class="' + (sets.theme === 'auto' ? 'on' : '') + '">跟随</button>' +
       '<button data-act="sets-theme" data-v="light" class="' + (sets.theme === 'light' ? 'on' : '') + '">浅色</button>' +
       '<button data-act="sets-theme" data-v="dark" class="' + (sets.theme === 'dark' ? 'on' : '') + '">深色</button></span></div>' +
+      '<div class="setrow"><span>题目与解析字号</span><span class="segmented">' +
+      [16, 18, 20].map(function (size, i) {
+        var selected = sets.reading === size;
+        return '<button data-act="sets-reading" data-v="' + size + '" aria-pressed="' + selected + '" class="' +
+          (selected ? 'on' : '') + '">' + ['标准', '大', '特大'][i] + '</button>';
+      }).join('') + '</span></div>' +
       '<div class="setrow"><span>清空做题记录</span><button class="btn small" data-act="clear-progress">清空</button></div>' +
       updateRow +
       '</div>';
@@ -407,7 +436,7 @@
     var h = topbar(title, ids.length + ' 题', back);
     h += '<div class="main">';
     if (!ids.length) h += '<p class="empty">还没有内容</p>';
-    ids.forEach(function (id) { var o = parseQid(id); h += qCard(o.pid, o.qi, true); });
+    h += browseCards(0);
     h += '</div>' + navbar('me');
     return h;
   }
@@ -452,16 +481,17 @@
       h += '<div class="src">' + esc(source) + '</div>';
     }
     h += '</section>';
-    if (rec) applyAnswered(h, q, rec);
     return h;
   }
 
-  function applyAnswered(html, q, rec) {
-    // called at build time: reflect previously answered state
-    q.__cli = rec.k;
-    return html;
+  function markAnsweredCards(container) {
+    var cards = container.querySelectorAll('.qcard');
+    for (var i = 0; i < cards.length; i++) {
+      var pid = cards[i].getAttribute('data-pid'), qi = +cards[i].getAttribute('data-qi');
+      var rec = progress[qid(pid, qi)];
+      if (rec) markCard(cards[i], paperData(pid).q[qi], rec);
+    }
   }
-
   function markCard(section, q, rec) {
     var opts = section.querySelectorAll('.opt');
     for (var i = 0; i < opts.length; i++) {
@@ -601,9 +631,14 @@
       parts[0] === 'favs' || parts[0] === 'wrong' || parts[0] === 'random' || parts[0] === 'random-tag' || parts[0] === 'random-sec') {
       qParent = '#' + hash;
     }
-    searchState.limit = 60;
     if (parts[0] !== 'q') { ctx.list = null; ctx.cur = null; }
+    if (parts[0] === 'stats' && lastHash.indexOf('/stats/') !== 0) {
+      statView.chart = 'accuracy';
+      statsParent = lastHash === '/' || lastHash === '/home' ? '#/' : '#/me';
+    }
+    if (parts[0] === 'practice' && lastHash !== hash) restoreY = 0;
     if (parts.length === 0) { h = homeHTML(); active = 'home'; }
+    else if (parts[0] === 'mix') { h = mixHTML(); active = 'home'; }
     else if (parts[0] === 'papers') { h = papersHTML(); active = 'papers'; }
     else if (parts[0] === 'track') { h = trackHTML(parts[1]); active = 'papers'; }
     else if (parts[0] === 'paper') { h = paperHTML(parts[1]); active = 'papers'; }
@@ -611,9 +646,9 @@
     else if (parts[0] === 'tag') { h = tagHTML(decodeURIComponent(parts[1]), decodeURIComponent(parts[2]), decodeURIComponent(parts[3])); active = 'tags'; }
     else if (parts[0] === 'sec') { h = secHTML(decodeURIComponent(parts[1]), parts[2] ? decodeURIComponent(parts[2]) : null); active = 'tags'; }
     else if (parts[0] === 'search') { h = searchHTML(); active = 'search'; }
-    else if (parts[0] === 'me') { h = meHTML(); active = 'me'; }
+    else if (parts[0] === 'me') { qParent = '#/me'; h = meHTML(); active = 'me'; }
     else if (parts[0] === 'stats') { h = (window.studyStatsHTML ? window.studyStatsHTML(parts[1] || '7') : homeHTML()); active = 'me'; }
-    else if (parts[0] === 'favs') { h = listHTML('我的收藏', favs.slice(), '#/me'); active = 'me'; }
+    else if (parts[0] === 'favs') { h = listHTML('我的收藏', availableFavorites(), '#/me'); active = 'me'; }
     else if (parts[0] === 'wrong') { h = listHTML('错题本', wrongList(), '#/me'); active = 'me'; }
     else if (parts[0] === 'q') { h = qHTML(parts[1], +parts[2]); active = ctx.list ? '' : ''; }
     else if (parts[0] === 'random') { h = randomHTML('paper', parts[1]); active = 'papers'; }
@@ -624,18 +659,10 @@
     document.documentElement.setAttribute('data-route', parts[0] || 'home');
     document.body.setAttribute('data-route', parts[0] || 'home');
     app.innerHTML = h;
-    // mark answered cards
-    if (parts[0] === 'paper' || parts[0] === 'tag' || parts[0] === 'favs' || parts[0] === 'wrong' || parts[0] === 'q') {
-      var cards = app.querySelectorAll('.qcard');
-      for (var i = 0; i < cards.length; i++) {
-        var pid = cards[i].getAttribute('data-pid'), qi = +cards[i].getAttribute('data-qi');
-        var rec = progress[qid(pid, qi)];
-        if (rec) {
-          var paper = paperData(pid);
-          markCard(cards[i], paper.q[qi], rec);
-        }
-      }
-      // restore open state for answered cards
+    markAnsweredCards(app);
+    if (parts[0] === 'stats') {
+      var bars = $('.stat-bars');
+      if (bars) bars.scrollLeft = bars.scrollWidth;
     }
     if (parts[0] === 'paper' && parts[2] === 'allsol') {
       var s = app.querySelectorAll('.sol');
@@ -721,7 +748,7 @@
       e.preventDefault();
       var sec0 = tabEl.getAttribute('data-tab');
       var cur0 = sectionOf(location.hash);
-      var dest = (cur0 === sec0) ? TAB_ROOT[sec0] : (TAB_LAST[sec0] || TAB_ROOT[sec0]);
+      var dest = (cur0 === sec0 || location.hash.indexOf('#/stats/') === 0 && sec0 === 'me') ? TAB_ROOT[sec0] : (TAB_LAST[sec0] || TAB_ROOT[sec0]);
       if (location.hash === dest) { window.scrollTo(0, 0); return; }
       location.hash = dest;
       return;
@@ -752,8 +779,22 @@
     if (act === 'theme') { cycleTheme(); return; }
 
     if (act === 'sets-theme') { sets.theme = btn.getAttribute('data-v'); applyTheme(); persist(); route(); return; }
+    if (act === 'sets-reading') {
+      sets.reading = Number(btn.getAttribute('data-v'));
+      applyTheme();
+      persist();
+      refreshStudy(false);
+      return;
+    }
     if (act === 'clear-progress') {
       if (confirm('确定清空所有做题记录与错题本？收藏会保留。')) { progress = {}; persist(); route(); }
+      return;
+    }
+    if (act === 'more-cards') {
+      var batch = document.createElement('template');
+      batch.innerHTML = browseCards(visibleCards[ctx.list.key]);
+      markAnsweredCards(batch.content);
+      btn.parentNode.replaceChild(batch.content, btn);
       return;
     }
     if (act === 'more') { searchState.limit += 60; var r = $('#results'); if (r) r.innerHTML = resultsHTML(); return; }
@@ -788,6 +829,13 @@
         var selectedChart = $('.stat-chart-switch [aria-pressed="true"]');
         if (selectedChart) selectedChart.focus({ preventScroll: true });
       }
+      return;
+    }
+    if (act === 'stat-bar') {
+      var previous = $('.stat-bar-col [aria-pressed=true]');
+      if (previous) previous.setAttribute('aria-pressed', 'false');
+      btn.setAttribute('aria-pressed', 'true');
+      $('.stat-detail').textContent = btn.getAttribute('aria-label');
       return;
     }
     if (act === 'stat-csv') {
@@ -826,8 +874,8 @@
     }
     if (act === 'mark-ok' || act === 'mark-bad') {
       var r = act === 'mark-ok' ? 1 : -1;
-      progress[id] = { r: r, k: null, t: Date.now() };
-      persist(); markCard(card, q, progress[id]);
+      if (progress[id] && progress[id].r === r) return;
+      recordCardAnswer(card, pid, qi, null, r);
       return;
     }
     if (act === 'opt') {
@@ -835,9 +883,7 @@
       var prevRec = progress[id];
       if (prevRec) return;
       var right = (String(q.a || '').toUpperCase().indexOf(k.toUpperCase()) >= 0);
-      progress[id] = { r: right ? 1 : -1, k: k, t: Date.now() };
-      persist();
-      markCard(card, q, progress[id]);
+      recordCardAnswer(card, pid, qi, k, right ? 1 : -1);
       return;
     }
   });
@@ -857,6 +903,12 @@
     var el = e.target.closest('[data-act]');
     if (!el || !window.__statView) return;
     var act = el.getAttribute('data-act');
+    if (act === 'study-goal') {
+      sets.goal = Number(el.value);
+      persist();
+      refreshStudy(false);
+      return;
+    }
     if (act === 'stat-from') { window.__statView.period = 'custom'; window.__statView.from = el.value || ''; route(); return; }
     if (act === 'stat-to') { window.__statView.period = 'custom'; window.__statView.to = el.value || ''; route(); return; }
   });
@@ -864,14 +916,21 @@
   document.addEventListener('input', function (e) {
     if (e.target.id === 'q') {
       searchState.q = e.target.value;
+      searchState.limit = 60;
+      ctx.list = null;
+      var results = $('#results');
+      results.textContent = '';
       clearTimeout(window.__st);
-      window.__st = setTimeout(function () { var r = $('#results'); if (r) r.innerHTML = resultsHTML(); }, 90);
+      window.__st = setTimeout(function () {
+        if (results === $('#results')) results.innerHTML = resultsHTML();
+      }, 90);
       return;
     }
   });
 
   /* ---------------- theme ---------------- */
   function applyTheme() {
+    document.documentElement.style.setProperty('--reading-size', sets.reading + 'px');
     var t = sets.theme;
     if (t === 'auto') t = (window.matchMedia && matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', t);

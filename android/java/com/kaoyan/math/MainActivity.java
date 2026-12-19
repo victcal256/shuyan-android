@@ -24,8 +24,8 @@ import android.widget.EditText;
 
 public class MainActivity extends Activity {
 
-    private static final int LIGHT_BG = 0xFFF3F0EA;
-    private static final int DARK_BG = 0xFF181A1B;
+    private static final int LIGHT_BG = 0xFFF5F5F8;
+    private static final int DARK_BG = 0xFF101522;
     private static final String ASSET_PAGE = "file:///android_asset/index.html";
 
     private WebView web;
