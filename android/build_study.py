@@ -16,8 +16,11 @@ SIGNING = Path(os.environ.get('STUDY_SIGNING_KEYSTORE', HERE / 'signing' / 'kaoy
 
 def main():
     args = sys.argv[1:]
-    demo = not args or args == ['--demo']
-    apk_in = None if demo else Path(args[0]).resolve()
+    demo = args == ['--demo']
+    if not demo:
+        if len(args) != 2 or any(arg.startswith('-') for arg in args):
+            raise SystemExit('Usage: build_study.py LEGACY_APK QUESTION_DATABASE | --demo')
+        apk_in, database = (Path(arg).resolve(strict=True) for arg in args)
     jar = next((SDK / 'platforms').glob('*/android.jar'))
     out = HERE / 'studio-out' / uuid4().hex[:10]
     assets, classes, dex = (out / name for name in ('assets', 'classes', 'dex'))
@@ -33,7 +36,6 @@ def main():
         subprocess.run([str(prog), *map(str, args)], env=env, cwd=ROOT, check=True)
 
     web = HERE / 'build_study_web.py'
-    database = Path(args[1]).resolve() if len(args) > 1 else ROOT / 'kaoyan_math (1).sqlite'
 
     def build_web(output, *flags):
         if demo:
