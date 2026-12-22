@@ -1,8 +1,8 @@
-/* Navy cloth, warm paper and brass details echo the launcher notebook. */
+/* Ink blue, pale paper and warm bookmark accents. */
 :root {
-  --bg:#f5f5f8; --card:#fff; --text:#182442; --muted:#596781;
-  --line:#dfe3ed; --accent:#344ea0; --accent-2:#283f85;
-  --weak:#e9eeff; --chip:#f0f2f8; --soft:var(--chip);
+  --bg:#f7f8fc; --card:#fff; --text:#182442; --muted:#596781;
+  --line:#dfe3ed; --accent:#385bd2; --accent-2:#283f85;
+  --weak:#eef2ff; --chip:#f0f2f8; --soft:var(--chip);
   --radius:16px; --control-radius:11px;
   --shadow:0 3px 10px rgba(31,43,77,.035);
   --button-ink:white; --highlight:#fbd69a;
@@ -46,7 +46,7 @@ body[data-route=me] [data-act=clear-progress] {color:var(--bad);}
 /* Home */
 .dashboard {padding-top:15px; max-width:940px;}
 .dashboard .dash-hero {
-  background:linear-gradient(112deg,#152142 10%,#233971 75%,#385087);
+  background:linear-gradient(112deg,#203982 10%,#3456c4 75%,#4968d8);
   color:white; min-height:170px; border-radius:20px; padding:20px;
 }
 .dashboard .hero-plot {
@@ -219,3 +219,44 @@ html[data-theme=dark] select {color-scheme:dark;}
 }
 .subject-review .meter {flex:1; min-width:18px;}
 .subject-review .ui-icon {color:var(--accent); width:18px; height:18px;}
+/* Keep the tutor's short rise and soft landing across the app. */
+:root {--motion-ease:cubic-bezier(.2,.75,.25,1)}
+#app .fav.on svg {fill:currentColor}
+#app .iconbtn.back {display:grid;place-items:center}
+#app .back svg,#app .fav svg {width:23px;height:23px}
+#app > .nav a.on .ui-icon {stroke-width:2}
+
+@media (prefers-reduced-motion:no-preference) {
+  .screen-enter,.ovbox,.study-map.map-open,.qcard .sol:not(.hidden),#results:not(:empty) {
+    animation:ai-rise .24s var(--motion-ease) backwards;
+  }
+  .screen-enter.dashboard > .day-plan {animation:ai-rise .24s .035s var(--motion-ease) backwards}
+  .screen-enter.dashboard .dash-link {animation:ai-rise .24s .055s var(--motion-ease) backwards}
+  .screen-enter .meter i,.screen-enter .day-plan progress {transform-origin:left;animation:meter-grow .32s var(--motion-ease)}
+  .tab-enter .ui-icon,.option-flag.tab-enter,.study-fav.on svg,.fav.on svg {
+    animation:mark-pop .26s var(--motion-ease);
+  }
+  .next-question,.prev-question {animation:question-in .21s var(--motion-ease)}
+  .prev-question {--step-offset:-12px}
+  .chart-enter .stat-bar-track .filled {background:transparent}
+  .chart-enter .filled::before {
+    content:"";position:absolute;inset:0;border-radius:inherit;background:var(--accent);
+    transform-origin:bottom;animation:bar-in .3s var(--motion-ease);
+  }
+  .chart-enter .filled b {animation:soft-in .15s .13s backwards}
+  .stat-bar-track .filled {transition:opacity .16s}
+  .ov,.toast,.export-window {animation:soft-in .16s ease-out}
+  #app :is(button,a,.tap),.ovbox button {
+    transition:transform .14s ease-out,background-color .16s,color .16s;
+  }
+  #app :is(button:not(:disabled),a,.tap):active,.ovbox button:not(:disabled):active {transform:scale(.975)}
+  #app .iconbtn:active,#app > .nav a:active {transform:scale(.94)}
+}
+@keyframes soft-in {from{opacity:0}}
+@keyframes question-in {from{opacity:0;transform:translateX(var(--step-offset,12px))}}
+@keyframes meter-grow {from{transform:scaleX(0)}}
+@keyframes bar-in {from{transform:scaleY(.08)}}
+@keyframes mark-pop {0%{transform:scale(.82)}55%{transform:scale(1.12)}100%{transform:scale(1)}}
+
+
+

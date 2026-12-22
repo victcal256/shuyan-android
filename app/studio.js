@@ -103,14 +103,15 @@
     StudyDB.endSession(study.sessionId, status || 'interrupted');
   }
   var ICON = {
+    back:'<path d="M20 12H4m7-7-7 7 7 7"/>',
     shuffle:'<path d="M3 6h3c4 0 7 12 11 12h4m-3-3 3 3-3 3M3 18h3c1.4 0 2.7-1.4 4-3.3m4-5.4C15.3 7.4 16.6 6 18 6h3m-3-3 3 3-3 3"/>',
     lists:'<path d="M9 5h11M9 12h11M9 19h11M3 5l1 1 2-2M3 12l1 1 2-2M3 19l1 1 2-2"/>',
     pencil:'<path d="M4 16 16 4a2.8 2.8 0 0 1 4 4L8 20l-5 1zM14 6l4 4"/>',
-    home:'<path d="m3 10 9-7 9 7v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M9 21v-7h6v7"/>',
-    papers:'<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6m-6 4h6m-6 4h4"/>',
-    tags:'<rect x="3" y="3" width="6" height="6" rx="1.3"/><rect x="15" y="3" width="6" height="6" rx="1.3"/><rect x="9" y="15" width="6" height="6" rx="1.3"/><path d="M6 9v3h12V9m-6 3v3"/>',
-    search:'<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/>',
-    me:'<circle cx="12" cy="8" r="3.5"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
+    home:'<path fill="currentColor" fill-opacity=".13" d="M3 11Q3 9 5 8L10 4Q12 2.4 14 4L19 8Q21 9 21 11V18Q21 21 18 21H6Q3 21 3 18Z"/><path d="M9 16h6"/>',
+    papers:'<path fill="currentColor" fill-opacity=".13" d="M2 5Q7 4 12 7Q17 4 22 5V19Q17 18 12 21Q7 18 2 19Z"/><path d="M12 7V21M5 9l3 .6M16 9.6l3-.6"/>',
+    tags:'<path d="M8 8l3 7m5-7-3 7M9 6h6"/><g fill="var(--weak)"><circle cx="6" cy="6" r="3.5"/><circle cx="18" cy="6" r="3.5"/><circle cx="12" cy="18" r="3.5"/></g>',
+    search:'<circle cx="10.25" cy="10.25" r="7.25" fill="currentColor" fill-opacity=".12"/><path d="m16 16 5 5M7 10q.2-2.5 3-3"/>',
+    me:'<g fill="currentColor" fill-opacity=".13"><circle cx="12" cy="7" r="4.2"/><path d="M4 19C4 12 20 12 20 19Q20 21 18 21H6Q4 21 4 19Z"/></g>',
     star:'<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.8-5.4 2.8 1-6-4.4-4.3 6.1-.9z"/>',
     wrong:'<path d="M3 12a9 9 0 1 1 3 6.7M3 12V7m0 5h5m2-3 5 5m0-5-5 5"/>',
     target:'<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/>',
@@ -132,6 +133,29 @@
         (on ? ' class="on" aria-current="page"' : '') + '>' + studioIcon(key) + '<span>' + it[1] + '</span></a>';
     }).join('') + '</nav>';
   };
+  // A render can also be a filter, a grade or a preference change.
+  // Only animate the part that actually changed.
+  function animateScreen(hash, oldPosition, oldReview, oldTab, oldChart) {
+    if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    function enter(el, name) { if (el) el.classList.add(name); }
+    var tab = $('.nav .on'), chart = $('.stat-chart-switch [aria-pressed=true]');
+    if (tab && (!oldTab || tab.hash !== oldTab.hash)) enter(tab, 'tab-enter');
+    if (hash !== lastHash) {
+      enter($('#app > .main'), 'screen-enter');
+      enter($('#app > .top h1'), 'screen-enter');
+    } else if (hash === '/practice') {
+      var pos = $('.study-count b');
+      if (pos && oldPosition && pos.textContent !== oldPosition.textContent) {
+        enter($('.study-question'), parseInt(pos.textContent,10) > parseInt(oldPosition.textContent,10) ? 'next-question' : 'prev-question');
+        enter($('#study-review'), 'screen-enter');
+      } else if (!oldReview && $('#study-review .sol')) {
+        enter($('#study-review'), 'screen-enter');
+        enter($('.study-question .correct .option-flag'), 'tab-enter');
+      }
+    }
+    if (chart && (!oldChart || oldChart.textContent !== chart.textContent || hash !== lastHash))
+      enter($('.stat-bars'), 'chart-enter');
+  }
   function dashboardLink(icon, title, detail, hash) {
     return '<a class="dash-link" href="' + hash + '" data-go="' + hash + '"><span class="dash-icon">' + studioIcon(icon) + '</span><span class="dash-copy"><b>' +
       esc(title) + '</b><small>' + esc(detail) + '</small></span>' + studioIcon('arrow') + '</a>';

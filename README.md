@@ -1,6 +1,6 @@
 # 考研数学练习台
 
-考研数学练习台是一款 Android 离线刷题应用。v2.5.1 内置 123 套试卷、2,679 道题。学习记录保存在设备上。
+考研数学练习台是一款 Android 离线刷题应用。v2.5.2 内置 123 套试卷、2,679 道题。学习记录保存在设备上。
 
 ## 练习与复习
 
@@ -10,11 +10,12 @@
 - 在「已保存题单」里筛选、重命名、续练或删除题单。重练本组错题会另建一份题单，方便对照原有成绩。
 - 「学习统计」默认展示正确率，可切换到作答次数。点柱子查看当期作答和答对次数，点科目进入专项练习。
 - 在「我的 → 设置」中调整题目和解析字号，选择浅色、深色或跟随系统。
+- 仅在「我的 → AI 助教 → 配置 API」中管理 DeepSeek API Key 和模型。
 - 在题目中点「AI 解答」，可展开原题、选择提示或分步讲解、调整思考强度。快捷提问只填入草稿。发送后会将本题、参考解析和最近对话发给 DeepSeek，使用个人 API 额度。对话仅在本次打开应用期间保留。
 
 ## 安装与更新
 
-从 [GitHub Releases](https://github.com/victcal256/shuyan-android/releases/latest) 下载 `shuyan-workbench.apk`。已安装的用户可在「我的 → 设置 → 检查更新」下载新版，再由 Android 确认覆盖安装。v2.5.1 沿用旧版题目编号和发行签名，支持原有题单、收藏和作答记录。
+从 [GitHub Releases](https://github.com/victcal256/shuyan-android/releases/latest) 下载 `shuyan-workbench.apk`。已安装的用户可在「我的 → 设置 → 检查更新」下载新版，再由 Android 确认覆盖安装。v2.5.2 沿用旧版题目编号和发行签名，支持原有题单、收藏和作答记录。
 
 ## 构建
 
@@ -49,3 +50,4 @@ python android/release_metadata.py shuyan-workbench.apk > update.json
 ## 许可证
 
 项目原创源码采用 MIT 许可证。KaTeX、pako 和二维码组件按各自附带的许可证分发。题库数据库、旧安装包和签名密钥不纳入源码仓库。
+

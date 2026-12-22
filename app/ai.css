@@ -21,12 +21,12 @@ html[data-theme=dark] .ai-workspace{
 .ai-workspace .ai-round{height:44px;width:44px;flex:none;border-radius:50%}
 .ai-top,.ai-thread,.ai-composer{width:100%;max-width:780px;margin:0 auto}
 .ai-top{position:relative;flex:none;z-index:2;padding:0 16px}
-.ai-top-inner{display:flex;justify-content:space-between;align-items:center;margin:0 -9px;height:56px}
+.ai-top-inner{display:grid;grid-template-columns:44px 1fr 44px;text-align:center;align-items:center;margin:0 -9px;height:56px}
 .ai-top h1{font-size:18px;font-weight:700;letter-spacing:.02em;margin:0}
 .ai-workspace button.ai-peek{border-radius:15px;background:var(--ai-cloud);width:100%;padding:0 13px;height:46px;gap:6px;font-size:13px;color:var(--accent)}
 .ai-peek [data-ai-source]{flex:1;text-align:left;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;color:var(--text)}
 .ai-peek .ui-icon{width:19px;height:19px}
-.ai-peek .ui-icon:last-child,.ai-model-picker .ui-icon{width:15px;height:15px;transition:transform .2s}
+.ai-peek .ui-icon:last-child{width:15px;height:15px;transition:transform .2s}
 .ai-peek[aria-expanded=true] .ui-icon:last-child{transform:rotate(180deg)}
 #ai-question{position:absolute;left:16px;right:16px;top:100%;max-height:48vh;padding:14px 16px;overflow:auto;overscroll-behavior:contain;background:var(--card);border-radius:16px;box-shadow:0 10px 30px rgba(15,25,63,.19);font:var(--reading-size)/1.8 "KM Serif",serif;animation:ai-drop .2s ease-out}
 .ai-option{display:flex;gap:12px;margin-top:10px}
@@ -65,13 +65,12 @@ html[data-theme=dark] .ai-workspace{
 .ai-input::placeholder{color:var(--muted);opacity:1}
 .ai-input:disabled{opacity:1}
 .ai-toolbar{display:flex;gap:10px;align-items:center;font-size:13px;font-weight:600;color:var(--accent)}
-.ai-model-picker,.ai-effort-label{position:relative;display:flex;align-items:center;justify-content:center;gap:4px;min-height:44px;white-space:nowrap}
+.ai-effort-label{position:relative;display:flex;align-items:center;justify-content:center;gap:4px;min-height:44px;white-space:nowrap}
 .ai-effort-label{color:var(--muted);cursor:pointer}
 .ai-effort-label:focus-within{outline:2px solid var(--accent);border-radius:8px}
 .ai-effort-label svg{width:15px;height:15px}
 .ai-effort{position:absolute;top:0;left:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:pointer}
-.ai-toolbar button.ai-connect,.ai-toolbar button.ai-send,.ai-toolbar button.ai-stop{margin-left:auto;background:var(--ai-tone);color:var(--ai-ink)}
-.ai-toolbar button.ai-connect{padding:0 14px;border-radius:22px;min-height:42px;font-weight:650}
+.ai-toolbar button.ai-send,.ai-toolbar button.ai-stop{margin-left:auto;background:var(--ai-tone);color:var(--ai-ink)}
 .ai-toolbar button.ai-send:disabled{background:var(--chip);color:var(--muted)}
 .ai-toolbar button.ai-stop svg{fill:currentColor}
 .ai-toolbar button:not(:disabled):active{background:var(--accent);color:var(--button-ink)}
@@ -97,7 +96,6 @@ html[data-theme=dark] .ai-workspace{
   .ai-composer{padding-inline:8px}
   .ai-input-row{padding-inline:9px}
   .ai-effort-label svg{display:none}
-  .ai-toolbar button.ai-connect{padding:0 9px}
   .ai-welcome h2{font-size:20px}
 }
 @media(max-height:710px){
@@ -127,3 +125,5 @@ html[data-theme=dark] .ai-workspace{
   .ai-workspace *,.ai-workspace *::after{animation:none!important;transition:none!important}
   .ai-workspace button:not(:disabled):active{transform:none}
 }
+
+.ai-prompts button:disabled{opacity:.65}

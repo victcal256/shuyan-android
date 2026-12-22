@@ -53,7 +53,6 @@
     var paths = {
       spark:'M10 3Q11 11 19 12Q11 13 10 21Q9 13 1 12Q9 11 10 3ZM19 2v6m-3-3h6',
       back:'M20 12H4m7-7-7 7 7 7',
-      tune:'M3 6h4m5 0h9M3 18h9m5 0h4M7 6a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M12 18a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
       down:'m6 9 6 6 6-6', send:'M12 20V4m-7 7 7-7 7 7', stop:'M6 6h12v12H6Z',
       fill:'M19 19 5 5m11 0H5v11',
       hint:'M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9Zm1 4h4m-2-4v-6l-2-2m2 2 2-2',
@@ -152,17 +151,16 @@
   function aiControls() {
     if (!aiView) return;
     var v = aiView, same = !!aiActive && aiActive.chat === v.chat, bridge = aiBridge();
-    v.model.textContent = 'DeepSeek ' + (AI_MODEL[aiConfig.model] || 'Flash');
     v.input.disabled = !bridge || !aiConfig.configured;
+    v.root.querySelectorAll('.ai-prompts button').forEach(function (button) { button.disabled = v.input.disabled; });
     v.input.placeholder = v.input.disabled ? '配置后即可向助教提问' : v.chat.turns.length ? '继续追问…' : '输入你的问题…';
     v.effort.value = selectedAiEffort();
     v.level.textContent = ['关闭思考','思考 · 低','思考 · 高','思考 · 最高'][AI_EFFORTS.indexOf(v.effort.value)];
     aiUpdateSend();
     v.stop.hidden = !same;
-    v.setup.hidden = same || !bridge || aiConfig.configured;
-    v.send.hidden = same || !v.setup.hidden;
+    v.send.hidden = same;
     v.status.textContent = v.error || (!bridge ? 'AI 请求仅在 Android 安装版可用'
-      : !aiConfig.configured ? '使用你的 DeepSeek API 额度'
+      : !aiConfig.configured ? '请先在「我的 → AI 助教」中配置 API'
       : same ? aiPhaseText(aiActive.turn)
       : aiActive ? '另一道题正在生成，结束后可继续。'
       : '发送本题和近期对话至 DeepSeek · 使用个人额度');
@@ -288,7 +286,7 @@
     if (query.length > 2500) { aiUiError('请把问题缩短到 2500 字以内。'); return; }
     if (aiActive) return;
     aiConfig = readAiConfig();
-    if (!aiConfig.configured || !aiBridge()) { aiControls(); aiConfigure(); return; }
+    if (!aiConfig.configured || !aiBridge()) { aiControls(); return; }
     var chat = aiView.chat, turn = retry ? chat.turns[chat.turns.length-1] : { query:query }, before = retry ? chat.turns.length-1 : chat.turns.length;
     var id = 'qm-' + Date.now() + '-' + (++aiSeq);
     var code = 'invalid';
@@ -314,7 +312,7 @@
     root.id = 'ai-workspace'; root.setAttribute('role','dialog'); root.setAttribute('aria-modal','true'); root.setAttribute('aria-labelledby','ai-title');
     root.innerHTML = '<header class="ai-top"><div class="ai-top-inner">' +
       '<button class="ai-round ai-back" data-act="ai-back" aria-label="返回题目">'+aiIcon('back')+'</button>' +
-      '<h1 id="ai-title">AI 助教</h1><button class="ai-round" data-act="ai-config" aria-label="DeepSeek API 设置">'+aiIcon('tune')+'</button></div>' +
+      '<h1 id="ai-title">AI 助教</h1></div>' +
       '<button class="ai-peek" data-act="ai-question" aria-expanded="false" aria-controls="ai-question">'+studioIcon('papers')+
       '<span data-ai-source></span><span class="ai-peek-label">看原题</span>'+aiIcon('down')+'</button>' +
       '<div id="ai-question" hidden></div></header>' +
@@ -322,18 +320,17 @@
       '<footer class="ai-footer"><button class="ai-round ai-jump" data-act="ai-bottom" aria-label="回到最新回答" hidden>'+aiIcon('down')+'</button>' +
       '<form class="ai-composer"><div class="ai-input-row">' +
       '<textarea class="ai-input" rows="1" maxlength="2500" aria-label="向助教提问"></textarea>' +
-      '<div class="ai-toolbar"><button type="button" class="ai-model-picker" data-act="ai-config"><span class="ai-model"></span>'+aiIcon('down')+'</button>' +
+      '<div class="ai-toolbar">' +
       '<label class="ai-effort-label">'+aiIcon('think')+'<span class="ai-level"></span>' +
       '<select class="ai-effort" aria-label="思考强度，对下一条消息生效"><option value="none">关闭思考</option><option value="low">低强度</option><option value="high">高强度</option><option value="max">最高强度</option></select></label>' +
-      '<button type="button" class="ai-connect" data-act="ai-config">配置 API</button>' +
       '<button class="ai-round ai-stop" type="button" data-act="ai-stop" aria-label="停止生成" hidden>'+aiIcon('stop')+'</button>' +
       '<button class="ai-round ai-send" type="submit" aria-label="发送">'+aiIcon('send')+'</button></div></div>' +
       '<div class="ai-status" role="status"></div></form></footer>';
     $('[data-ai-source]',root).textContent = chat.source;
     var left = opener.closest('.study-left');
     var v = aiView = { root:root, opener:opener, left:left, leftScroll:left?left.scrollTop:0, scroll:window.scrollY || 0, chat:chat, error:'',
-      rows:[], toggle:$('.ai-peek',root), question:$('#ai-question',root), jump:$('.ai-jump',root), setup:$('.ai-connect',root), level:$('.ai-level',root),
-      feed:$('.ai-feed',root), thread:$('.ai-thread',root), model:$('.ai-model',root), status:$('.ai-status',root),
+      rows:[], toggle:$('.ai-peek',root), question:$('#ai-question',root), jump:$('.ai-jump',root), level:$('.ai-level',root),
+      feed:$('.ai-feed',root), thread:$('.ai-thread',root), status:$('.ai-status',root),
       stop:$('.ai-stop',root), send:$('.ai-send',root), input:$('.ai-input',root), effort:$('.ai-effort',root) };
     document.body.appendChild(root);
     document.body.classList.add('ai-open');
@@ -414,6 +411,7 @@
       case 'ai-bottom': aiBottom(); break;
       case 'ai-prompt':
         if (!aiView) break;
+        if (aiView.input.disabled) { aiControls(); break; }
         var v = aiView, prompt = aiPrompts[Number(b.dataset.index)][2];
         if (!v.input.value.trim() || aiPrompts.some(function(p){ return p[2]===v.input.value; })) {
           v.input.value = v.chat.draft = prompt;
@@ -421,10 +419,11 @@
         } else {
           aiUiError('已保留你写的内容，清空后可使用快捷提问。');
         }
-        if (v.input.disabled) aiConfigure();
-        else v.input.focus();
+        if (!v.input.disabled) v.input.focus();
         break;
-      case 'ai-config': aiConfigure(); break;
+      case 'ai-config':
+        if (!aiView && b.closest('#app .ai-settings-card') && document.body.dataset.route === 'me') aiConfigure();
+        break;
       case 'ai-retry': if(aiView && aiView.chat.turns.length) aiSend(aiView.chat.turns[aiView.chat.turns.length-1].query,true); break;
       case 'ai-continue': if(aiView) aiSend('继续',false); break;
       case 'ai-stop':

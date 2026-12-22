@@ -127,8 +127,8 @@
   /* ---------------- render: shells ---------------- */
   function topbar(title, sub, backHash, hist) {
     var back = '';
-    if (hist) back = '<button class="iconbtn back" data-act="up">‹</button>';
-    else if (backHash) back = '<button class="iconbtn back" data-go="' + backHash + '">‹</button>';
+    if (hist) back = '<button class="iconbtn back" data-act="up">'+studioIcon('back')+'</button>';
+    else if (backHash) back = '<button class="iconbtn back" data-go="' + backHash + '">'+studioIcon('back')+'</button>';
     return '<div class="top">' + back +
       '<h1>' + esc(title) + (sub ? '<span class="sub">' + esc(sub) + '</span>' : '') + '</h1>' +
       '</div>';
@@ -177,7 +177,7 @@
     TRACKS.forEach(function (tr) {
       var list = P.filter(function (p) { return p.tr === tr.k; });
       var n = 0; list.forEach(function (p) { n += p.n; });
-      h += '<div class="entry tap" data-go="#/track/' + tr.k + '"><div class="ico">' + (tr.k === 'old' ? '⌛' : tr.t.slice(-1)) + '</div>' +
+      h += '<div class="entry tap" data-go="#/track/' + tr.k + '"><div class="ico">' + (tr.k === 'old' ? studioIcon('time') : tr.t.slice(-1)) + '</div>' +
         '<div class="txt"><b>' + tr.t + '</b><small>' + list.length + ' 套 · ' + n + ' 题</small></div><div class="arrow">›</div></div>';
     });
     h += '</div>' + navbar('papers');
@@ -392,8 +392,8 @@
     h += '<div class="stats"><div class="stat"><b>' + st.done + '</b><span>已做题</span></div>' +
       '<div class="stat"><b>' + st.ok + '</b><span>已答对</span></div>' +
       '<div class="stat"><b>' + availableFavorites().length + '</b><span>收藏</span></div></div>';
-    h += '<div class="entry tap" data-go="#/favs"><div class="ico">★</div><div class="txt"><b>我的收藏</b><small>' + availableFavorites().length + ' 题</small></div><div class="arrow">›</div></div>';
-    h += '<div class="entry tap" data-go="#/wrong"><div class="ico">✗</div><div class="txt"><b>错题本</b><small>' + wrongList().length + ' 题 · 答错的题自动收录</small></div><div class="arrow">›</div></div>';
+    h += '<div class="entry tap" data-go="#/favs"><div class="ico">' + studioIcon('star') + '</div><div class="txt"><b>我的收藏</b><small>' + availableFavorites().length + ' 题</small></div><div class="arrow">›</div></div>';
+    h += '<div class="entry tap" data-go="#/wrong"><div class="ico">' + studioIcon('wrong') + '</div><div class="txt"><b>错题本</b><small>' + wrongList().length + ' 题 · 答错的题自动收录</small></div><div class="arrow">›</div></div>';
     h += '<div class="sec-title">设置</div>';
     var updateRow = '';
     if (window.Native && window.Native.checkUpdates) {
@@ -451,7 +451,7 @@
     var isFav = !!favSet[id];
     var h = '<section class="qcard" id="qc-' + qi + '" data-pid="' + pid + '" data-qi="' + qi + '">';
     h += '<div class="qtop"><span class="qno">' + esc(q.n) + '</span><span class="qsec">' + esc(q.s) + '</span>' +
-      '<span class="spacer"></span><button class="iconbtn fav' + (isFav ? ' on' : '') + '" data-act="fav">' + (isFav ? '★' : '☆') + '</button></div>';
+      '<span class="spacer"></span><button class="iconbtn fav' + (isFav ? ' on' : '') + '" data-act="fav" aria-label="收藏本题" aria-pressed="' + !!isFav + '">' + studioIcon('star') + '</button></div>';
     h += '<div class="stem">' + q.h + '</div>';
     if (q.o && q.o.length) {
       h += '<div class="opts">' + q.o.map(function (o) {
@@ -658,7 +658,10 @@
     else { h = homeHTML(); active = 'home'; }
     document.documentElement.setAttribute('data-route', parts[0] || 'home');
     document.body.setAttribute('data-route', parts[0] || 'home');
+    var oldPosition = $('.study-count b'), oldReview = $('#study-review .sol');
+    var oldTab = $('.nav .on'), oldChart = $('.stat-chart-switch [aria-pressed=true]');
     app.innerHTML = h;
+    animateScreen(hash, oldPosition, oldReview, oldTab, oldChart);
     markAnsweredCards(app);
     if (parts[0] === 'stats') {
       var bars = $('.stat-bars');
@@ -859,8 +862,8 @@
 
     if (act === 'fav') {
       var wasFav = !!favSet[id];
-      if (wasFav) { delete favSet[id]; favs = favs.filter(function (x) { return x !== id; }); btn.classList.remove('on'); btn.textContent = '☆'; }
-      else { favSet[id] = 1; favs.push(id); btn.classList.add('on'); btn.textContent = '★'; }
+      if (wasFav) { delete favSet[id]; favs = favs.filter(function (x) { return x !== id; }); btn.classList.remove('on'); btn.setAttribute('aria-pressed','false'); }
+      else { favSet[id] = 1; favs.push(id); btn.classList.add('on'); btn.setAttribute('aria-pressed','true'); }
       persist();
       return;
     }
