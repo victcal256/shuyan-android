@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.Context;
 import android.content.DialogInterface;
+import android.graphics.drawable.GradientDrawable;
 import android.view.View;
 import android.content.SharedPreferences;
 import android.os.Build;
@@ -135,6 +136,17 @@ final class DeepSeekAssistant {
         return state;
     }
 
+    private int dp(int value) {
+        return Math.round(value * activity.getResources().getDisplayMetrics().density);
+    }
+
+    private GradientDrawable surface(int color, int radius) {
+        GradientDrawable shape = new GradientDrawable();
+        shape.setColor(color);
+        shape.setCornerRadius(dp(radius));
+        return shape;
+    }
+
     void configure(boolean dark) {
         if (disposed || activity.isFinishing() || (settings != null && settings.isShowing())) return;
         final boolean configured = !apiKey.isEmpty();
@@ -142,13 +154,24 @@ final class DeepSeekAssistant {
                 ? android.R.style.Theme_Material_Dialog_Alert : android.R.style.Theme_Material_Light_Dialog_Alert);
         LinearLayout box = new LinearLayout(theme);
         box.setOrientation(LinearLayout.VERTICAL);
-        int pad = Math.round(22 * activity.getResources().getDisplayMetrics().density);
-        box.setPadding(pad, pad / 3, pad, 0);
+        int accent = dark ? 0xffa6bcff : 0xff385bd2;
+        int muted = dark ? 0xffb1bed9 : 0xff596781;
+        int chip = dark ? 0xff232e45 : 0xfff0f3fa;
+        box.setPadding(dp(22), dp(6), dp(22), dp(8));
         TextView hint = new TextView(theme);
-        hint.setText("在 platform.deepseek.com 创建 API Key。AI 请求使用你的账户额度；密钥不会进入同步码。" +
+        hint.setTextSize(14);
+        hint.setTextColor(muted);
+        hint.setLineSpacing(dp(3), 1);
+        hint.setPadding(0, 0, 0, dp(14));
+        hint.setText("在 platform.deepseek.com 创建 API Key。提问使用你的账户额度，密钥不会进入同步码。" +
                 (Build.VERSION.SDK_INT < 23 ? "此系统版本仅在本次打开期间保留密钥。" : ""));
         box.addView(hint);
         EditText field = new EditText(theme);
+        field.setBackground(surface(chip, 14));
+        field.setTextSize(15);
+        field.setMinHeight(dp(50));
+        field.setPadding(dp(12), dp(8), dp(12), dp(8));
+        field.setHintTextColor(muted);
         field.setHint(configured ? "已配置，留空保留现有密钥" : "粘贴 API Key（sk-…）");
         field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
         field.setSingleLine(true);
@@ -156,13 +179,21 @@ final class DeepSeekAssistant {
         field.setSaveEnabled(false);
         if (Build.VERSION.SDK_INT >= 26) field.setImportantForAutofill(android.view.View.IMPORTANT_FOR_AUTOFILL_NO);
         box.addView(field);
+        TextView modelLabel = new TextView(theme);
+        modelLabel.setText("解题模型");
+        modelLabel.setTextSize(14);
+        modelLabel.setTextColor(muted);
+        modelLabel.setPadding(dp(2), dp(18), 0, dp(4));
+        box.addView(modelLabel);
         Spinner spinner = new Spinner(theme);
+        spinner.setMinimumHeight(dp(48));
+        spinner.setBackgroundTintList(android.content.res.ColorStateList.valueOf(accent));
         String[] models = { "Flash · 支持题目配图", "V4 Pro · 仅文字" };
         ArrayAdapter<String> adapter = new ArrayAdapter<>(theme, android.R.layout.simple_spinner_item, models);
         adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
         spinner.setAdapter(adapter); spinner.setSelection(PRO.equals(model) ? 1 : 0);
         box.addView(spinner);
-        AlertDialog.Builder builder = new AlertDialog.Builder(theme).setTitle("DeepSeek API 设置")
+        AlertDialog.Builder builder = new AlertDialog.Builder(theme).setTitle("DeepSeek 设置")
                 .setView(box).setNegativeButton("取消", null).setPositiveButton("保存", null);
         if (configured) builder.setNeutralButton("清除密钥", null);
         final AlertDialog dialog = builder.create();
@@ -171,7 +202,11 @@ final class DeepSeekAssistant {
             @Override public void onDismiss(DialogInterface d) { field.setText(""); settings = null; }
         });
         dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setTextColor(accent);
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(muted);
+        if (configured) dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setTextColor(dark ? 0xffffb5ab : 0xffad3540);
         if (dialog.getWindow() != null) {
+            dialog.getWindow().setBackgroundDrawable(surface(dark ? 0xff1b2336 : 0xffffffff, 24));
             dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN);
         }

@@ -219,5 +219,3 @@ html[data-theme=dark] select {color-scheme:dark;}
 }
 .subject-review .meter {flex:1; min-width:18px;}
 .subject-review .ui-icon {color:var(--accent); width:18px; height:18px;}
-.ai-workspace .ai-input-row {background:var(--chip); border-radius:var(--radius); padding:5px;}
-.ai-workspace .ai-input {background:transparent;}
