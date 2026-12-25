@@ -126,9 +126,9 @@
       var b = bounds(opts);
       if (b.from == null && opts.period) {
         var days = opts.period === '30' ? 30 : opts.period === 'all' ? 0 : 7;
-        var end = new Date(); end.setHours(0, 0, 0, 0); end = end.getTime() + 86400000;
+        var end = shiftBucket(dayStart(Date.now()), 'day', 1);
         b.to = end;
-        b.from = days ? end - days * 86400000 : null;
+        b.from = days ? shiftBucket(end, 'day', -days) : null;
       }
       return b;
     }
@@ -150,18 +150,20 @@
     function report(opts) {
       opts = opts || {};
       var b = resolve(opts), bucket = opts.bucket === 'week' || opts.bucket === 'month' ? opts.bucket : 'day';
+      var earliest = Infinity, latest = -Infinity;
       var all = repo.attemptList(), rows = [], legacy = 0, unknownTime = 0, unknownSubject = 0, unknownFirst = 0;
       all.forEach(function (a) {
         if (a.legacy) { legacy++; return; }
-        if (finiteTime(a.submitted_at) == null) { unknownTime++; return; }
-        if (attemptMatch(a, opts, b)) rows.push(a);
+        var time = finiteTime(a.submitted_at);
+        if (time == null) { unknownTime++; return; }
+        if (!attemptMatch(a, opts, b)) return;
+        rows.push(a);
+        earliest = Math.min(earliest, time);
+        latest = Math.max(latest, time);
       });
-      var end = b.to || (rows.length ? dayStart(rows[rows.length - 1].submitted_at) + 86400000 : dayStart(Date.now()) + 86400000);
-      var begin = b.from;
-      if (!begin) {
-        rows.forEach(function (a) { var t = dayStart(a.submitted_at); if (!begin || t < begin) begin = t; });
-        if (!begin) begin = end - 7 * 86400000;
-      }
+      // Synced attempts may arrive out of chronological order.
+      var end = b.to || shiftBucket(dayStart(rows.length ? latest : Date.now()), 'day', 1);
+      var begin = b.from == null ? (rows.length ? earliest : shiftBucket(end, 'day', -7)) : b.from;
       begin = startOfBucket(begin, bucket);
       var limitStart = shiftBucket(startOfBucket(end - 1, bucket), bucket, -399);
       var buckets = [], byKey = Object.create(null), cursor;
@@ -173,9 +175,9 @@
       var correct = 0, first = 0, firstCorrect = 0, seen = Object.create(null), subjects = Object.create(null);
       var activeDays = new Set();
       rows.forEach(function (a) {
-        var key = bucketKey(startOfBucket(a.submitted_at, bucket)), row = byKey[key];
+        var key = bucketKey(startOfBucket(Number(a.submitted_at), bucket)), row = byKey[key];
         var right = a.is_correct === 1 || a.is_correct === true;
-        activeDays.add(dateKey(a.submitted_at));
+        activeDays.add(dateKey(Number(a.submitted_at)));
         if (right) correct++;
         if (a.is_first === true) { first++; if (right) firstCorrect++; }
         else if (a.is_first == null) unknownFirst++;

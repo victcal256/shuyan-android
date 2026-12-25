@@ -3,6 +3,8 @@
 
   var META = JSON.parse(document.getElementById('META').textContent);
   var P = META.papers;
+  var papersById = new Map();
+  P.forEach(function (paper) { papersById.set(paper.id, paper); });
   var TRACKS = [
     { k: 'math1', t: '数学一' },
     { k: 'math2', t: '数学二' },
@@ -28,7 +30,7 @@
   function persist() { save('km.progress', progress); save('km.favs', favs); save('km.sets', sets); }
 
   /* ---------------- data ---------------- */
-  var cache = {};
+  var cache = Object.create(null);
   function ungz(b64) {
     var bin = atob(b64), u = new Uint8Array(bin.length);
     for (var i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i);
@@ -46,11 +48,13 @@
   function searchIndex() {
     if (idxCache) return idxCache;
     idxCache = JSON.parse(ungz(document.getElementById('IDX').textContent.trim()));
+    idxCache.forEach(function (row) {
+      if (!row[3]) row[3] = row[2];
+      row[2] = row[2].toLowerCase();
+    });
     return idxCache;
   }
-  function paperByIndex(i) { return P[i]; }
-  function paperById(id) { for (var i = 0; i < P.length; i++) if (P[i].id === id) return P[i]; return null; }
-  function pindex(id) { for (var i = 0; i < P.length; i++) if (P[i].id === id) return i; return -1; }
+  function paperById(id) { return papersById.get(id) || null; }
 
   /* ---------------- helpers ---------------- */
   function esc(s) {
@@ -354,14 +358,21 @@
     return h;
   }
 
+  var lastQuery = '', lastHits = [];
+  function searchHits(query) {
+    if (query === lastQuery) return lastHits;
+    // Extending a substring can only narrow the previous results.
+    var pool = lastQuery && query.indexOf(lastQuery) === 0 ? lastHits : searchIndex();
+    lastHits = pool.filter(function (row) { return row[2].indexOf(query) >= 0; });
+    lastQuery = query;
+    return lastHits;
+  }
+
   function resultsHTML() {
     var q = searchState.q.trim().toLowerCase();
     var qn = q.replace(/\s+/g, "");
     if (qn.length < 1) return '<p class="empty">输入关键词开始搜索<br><small>支持题目内容与标签匹配</small></p>';
-    var idx = searchIndex(), hits = [];
-    for (var i = 0; i < idx.length; i++) {
-      if (idx[i][2].toLowerCase().indexOf(qn) >= 0) hits.push(idx[i]);
-    }
+    var hits = searchHits(qn);
     if (!hits.length) return '<p class="empty">没有找到「' + esc(searchState.q) + '」</p>';
     var lim = Math.min(hits.length, searchState.limit);
     var h = '<div class="search-summary"><span>找到 ' + hits.length + ' 题' +

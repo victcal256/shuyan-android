@@ -46,7 +46,7 @@
       var old = StudyDB.getSession(study.sessionId);
       if (old && (old.status === 'active' || old.status === 'paused')) return old;
     }
-    var previousIds = studySessionIds(study, study.sessionIds ? [] : StudyDB.attemptList());
+    var previousIds = studySessionIds(study);
     var r = StudyDB.beginSession({
       source: study.source || studySource(study.back),
       title: study.title || '', back: study.back || '',
@@ -170,15 +170,30 @@
   function activeStudy() { return validStudy(study); }
   function studyId(it) { return qid(it.pid, it.qi); }
   function studyCount(list) { return Object.keys((list || study).results).length; }
-  function studySessionIds(list, attempts) {
+  function attemptsByQuestion() {
+    var index = new Map();
+    StudyDB.attemptList().forEach(function (a) {
+      if (a.legacy || !a.session_id) return;
+      if (!index.has(a.qid)) index.set(a.qid, []);
+      index.get(a.qid).push(a);
+    });
+    return index;
+  }
+  function studySessionIds(list, index) {
     if (Array.isArray(list.sessionIds)) return list.sessionIds;
     // Older lists kept only their latest session ID. Match earlier submissions by question and timestamp.
     var ids = new Set();
     if (list.sessionId) ids.add(list.sessionId);
-    attempts.forEach(function (a) {
-      var rec = list.results[a.qid];
-      if (!a.legacy && a.session_id && rec && rec.t === a.submitted_at &&
-          a.source === (list.source || studySource(list.back))) ids.add(a.session_id);
+    var keys = Object.keys(list.results);
+    if (!keys.length) return Array.from(ids);
+    index = index || attemptsByQuestion();
+    var source = list.source || studySource(list.back);
+    keys.forEach(function (key) {
+      var rec = list.results[key], matches = index.get(key);
+      if (!rec || !matches) return;
+      matches.forEach(function (a) {
+        if (rec.t === a.submitted_at && a.source === source) ids.add(a.session_id);
+      });
     });
     return Array.from(ids);
   }
@@ -244,7 +259,7 @@
   function studyShelfHTML() {
     var rows = [], at = Date.now(), lists = [study].concat(savedStudies).filter(validStudy);
     if (!lists.length) shelfFilter = 'all';
-    var attempts = lists.some(function (l) { return !Array.isArray(l.sessionIds); }) ? StudyDB.attemptList() : [];
+    var attempts = lists.some(function (l) { return !Array.isArray(l.sessionIds); }) ? attemptsByQuestion() : null;
     var sessions = new Map(StudyDB.sessionList().map(function (s) { return [s.id, s]; }));
     function card(list, index) {
       if (!validStudy(list)) return;

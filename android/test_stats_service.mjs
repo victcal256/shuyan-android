@@ -36,6 +36,12 @@ const repo = {
 const window = {};
 const load = new Function('StudyDB', 'window', source + '\nreturn StudyStats;');
 const Stats = load(repo, window);
+const unsorted = load({ ...repo, attemptList: () => [
+  attempt('late', 'p1#0', String(day(3)), true, true),
+  attempt('early', 'p1#1', day(1), false, true)
+] }, {}).report({});
+assert.deepEqual(unsorted.buckets.map(b => b.total), [1, 0, 1]);
+assert.equal(unsorted.kpis.activeDays, 2);
 
 const report = Stats.report({ from: '2026-11-01', to: '2026-11-03', bucket: 'day' });
 assert.equal(report.range.from, new Date('2026-11-01T00:00:00').getTime());

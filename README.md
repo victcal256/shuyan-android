@@ -1,6 +1,6 @@
 # 考研数学练习台
 
-考研数学练习台是一款 Android 离线刷题应用。v2.5.2 内置 123 套试卷、2,679 道题。学习记录保存在设备上。
+考研数学练习台是一款 Android 离线刷题应用。v2.5.3 内置 123 套试卷、2,679 道题。学习记录保存在设备上。
 
 ## 练习与复习
 
@@ -15,7 +15,7 @@
 
 ## 安装与更新
 
-从 [GitHub Releases](https://github.com/victcal256/shuyan-android/releases/latest) 下载 `shuyan-workbench.apk`。已安装的用户可在「我的 → 设置 → 检查更新」下载新版，再由 Android 确认覆盖安装。v2.5.2 沿用旧版题目编号和发行签名，支持原有题单、收藏和作答记录。
+从 [GitHub Releases](https://github.com/victcal256/shuyan-android/releases/latest) 下载 `shuyan-workbench.apk`。已安装的用户可在「我的 → 设置 → 检查更新」下载新版，再由 Android 确认覆盖安装。v2.5.3 沿用旧版题目编号和发行签名，支持原有题单、收藏和作答记录。
 
 ## 构建
 
