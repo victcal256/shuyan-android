@@ -345,13 +345,13 @@
         if (heading) body.push(para(run(heading, fonts + '<w:b/><w:sz w:val="25"/>'), '<w:keepNext/><w:spacing w:before="240" w:after="100"/>'));
         if (part !== 'answers') {
           addContent(q.h, '', true);
-          (q.o || []).forEach(function (opt) { addContent(opt.h, opt.k ? opt.k + '.' : '', true); });
+          (q.pdf ? [] : q.o || []).forEach(function (opt) { addContent(opt.h, opt.k ? opt.k + '.' : '', true); });
         }
         if (part !== 'questions') {
           var answer = q.a == null ? '' : String(q.a).trim();
           var choice = (q.o || []).some(function(o){return o.k === answer;});
           // Non-choice q.a can be a flattened fraction. Keep the formatted answer in q.x.
-          if (answer && (choice || !q.x)) addContent(answer, '答案:', false);
+          if (!q.pdf && answer && (choice || !q.x)) addContent(answer, '答案:', false);
           if (q.x && String(q.x).trim()) addContent(q.x, '解析:', true);
           else body.push(para(run('暂无解析')));
         }

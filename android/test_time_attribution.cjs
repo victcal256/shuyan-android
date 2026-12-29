@@ -12,7 +12,7 @@ class Clock extends Date {
   static now() { return now; }
 }
 function load(store = new Map(), nativeSessions) {
-  const env = vm.createContext({ Date: Clock, meHTML: () => '', localStorage: {
+  const env = vm.createContext({ Date: Clock, localStorage: {
     getItem: k => store.get(k) ?? null,
     setItem: (k, v) => store.set(k, v),
   }});
@@ -67,3 +67,18 @@ const split = load(undefined, [{ id:'new', status:'active', started_at:midnight 
   intervals:[{start:midnight - 30*MIN, end:midnight - 15*MIN}, {start:midnight + 21*MIN, end:null}] }]);
 totals(split, 10, 25);
 console.log('PASS: 29 → 31 minutes, pause/resume, interrupted session, midnight and native payloads');
+
+const { StudyDB } = load();
+const attempts = [6, 1, 5, 7, 3, 5, 2, 9, 5].map((minute, i) => ({
+  id: String(i), qid: 'sample#' + (i % 3), submitted_at: midnight + minute * MIN,
+  created_at: i === 2 ? 10 : i, is_first: i < 3, is_correct: i % 2, legacy: i === 7
+}));
+assert(StudyDB.importBundle({v:2, attempts}).ok);
+const overview = StudyDB.overview();
+assert.deepEqual(Array.from(overview.recent, a => a.id), ['3','0','2','8','5']);
+assert.equal(overview.questions, 3);
+assert.equal(overview.todayAttempts, 8);
+const counts = {total:8, correct:3, first:3, firstCorrect:1, legacy:1, repeat:5, sessions:0};
+assert.deepEqual({...StudyDB.stats()}, counts);
+for (const [k,v] of Object.entries(counts)) assert.equal(overview[k], v, k);
+console.log('PASS: overview and latest five attempts with legacy, tied and out-of-order records');

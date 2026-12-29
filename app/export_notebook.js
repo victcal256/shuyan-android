@@ -1,16 +1,19 @@
   /* Local notebook editor. A saved history snapshot keeps IDs in export order. */
   var kmExportHistory = load('km.export.history', []), kmExportEditor = null, kmExportPending = null;
   if (!Array.isArray(kmExportHistory)) kmExportHistory = [];
-  var kmExportPreviousList = listHTML, kmExportPreviousMe = meHTML;
-  listHTML = function (title, ids, back) {
-    var html = kmExportPreviousList(title, ids, back);
-    var source = title === '错题本' ? 'wrong' : title === '我的收藏' ? 'fav' : '';
-    if (!source || !ids.length) return html;
-    return html.replace('<div class="main">', '<div class="main"><div class="export-shortcut"><button class="btn" data-act="export-open" data-source="' + source + '">筛选并导出</button><button class="btn" data-act="export-history">导出记录</button></div>');
-  };
-  meHTML = function () {
-    return kmExportPreviousMe().replace('<div class="sec-title">跨设备同步</div>', '<div class="sec-title">错题与收藏导出</div><div class="card export-settings"><p>选题、排序后导出 PDF 或 Word。</p><div class="export-shortcut"><button class="btn" data-act="export-open" data-source="wrong">导出错题</button><button class="btn" data-act="export-open" data-source="fav">导出收藏</button><button class="btn" data-act="export-history">导出记录</button></div></div><div class="sec-title">跨设备同步</div>');
-  };
+  function exportButton(source, label) {
+    return '<button class="btn" data-act="export-open" data-source="' + source + '">' + label + '</button>';
+  }
+  function exportShortcuts(source) {
+    var buttons = source ? exportButton(source, '筛选并导出') :
+      exportButton('wrong', '导出错题') + exportButton('fav', '导出收藏');
+    return '<div class="export-shortcut">' + buttons +
+      '<button class="btn" data-act="export-history">导出记录</button></div>';
+  }
+  function exportSettingsHTML() {
+    return '<div class="sec-title">导出 PDF 或 Word</div><div class="card export-settings">' +
+      exportShortcuts() + '</div>';
+  }
   function kmExportItem(id) {
     if (typeof id !== 'string') return null;
     var it = parseQid(id), p = paperById(it.pid);
@@ -43,12 +46,10 @@
     document.body.classList.remove('km-export-open');
     return true;
   }
-  var kmExportBack = window.__back;
-  window.__back = function(){return kmExportClose() ? 'up' : kmExportBack();};
   function kmExportOpen(source, history) {
     if(kmExportEditor) kmExportClose();
     var root=document.createElement('section');root.className='export-window';root.setAttribute('role','dialog');root.setAttribute('aria-modal','true');root.setAttribute('aria-label','题单导出');
-    var src=history ? history.source : source, saved=history ? history.ids.slice() : [], current=src==='wrong'?wrongList():src==='fav'?favs.slice():[];
+    var src=history ? history.source : source, saved=history ? history.ids.slice() : [], current=src==='wrong'?wrongList():src==='fav'?Array.from(favorites):[];
     // On a history re-export, keep questions originally in the snapshot even if now corrected/unstarred.
     var all=kmExportItems(current.concat(saved)), byId=Object.create(null), cats=Object.create(null);
     all.forEach(function(it){
@@ -67,7 +68,7 @@
     var e=kmExportEditor, catalogs=Object.keys(e.cats).sort();
     var controls='<label>按知识点筛选<select id="km-export-cat"><option value="">全部类别</option>'+catalogs.map(function(c){return '<option value="'+esc(c)+'">'+esc(c)+'（'+e.cats[c]+'）</option>';}).join('')+'</select></label><label>搜索题目<input id="km-export-query" type="search" placeholder="年份、试卷、题干关键词"></label>';
     e.root.innerHTML='<header class="export-head"><button class="btn" data-act="export-close">返回</button><h1>'+esc(e.historyOnly?'导出记录':'导出'+kmExportTitle(e.source))+'</h1>'+(e.historyOnly?'':'<button class="btn" data-act="export-history">导出记录</button>')+'</header>'+
-      (e.historyOnly?'<div class="export-body" id="km-export-history-list"></div>':'<div class="export-body export-grid"><section class="export-pane"><h2>选题</h2>'+controls+'<div class="export-shortcut"><button class="btn" data-act="export-add-filter">加入当前筛选</button><button class="btn" data-act="export-remove-filter">移除当前筛选</button></div><div id="km-export-available"></div></section><section class="export-pane"><h2>已选顺序 · <span id="km-export-count"></span></h2><p class="muted">按下方顺序输出，可通过 ↑ ↓ 或指定位置调整。</p><div id="km-export-order"></div></section></div><footer class="export-footer"><label>格式<select id="km-export-format"><option value="pdf">PDF</option><option value="word">Word（.docx）</option></select></label><label>答案布局<select id="km-export-layout"><option value="split">题目和答案分开</option><option value="inline">每题后附答案</option></select></label><div id="km-export-actions" class="export-shortcut"></div><p id="km-export-status" class="muted" role="status"></p></footer>');
+      (e.historyOnly?'<div class="export-body" id="km-export-history-list"></div>':'<div class="export-body export-grid"><section class="export-pane"><h2>选题</h2>'+controls+'<div class="export-shortcut"><button class="btn" data-act="export-add-filter">加入当前筛选</button><button class="btn" data-act="export-remove-filter">移除当前筛选</button></div><div id="km-export-available"></div></section><section class="export-pane"><h2>已选顺序 · <span id="km-export-count"></span></h2><div id="km-export-order"></div></section></div><footer class="export-footer"><label>格式<select id="km-export-format"><option value="pdf">PDF</option><option value="word">Word（.docx）</option></select></label><label>答案布局<select id="km-export-layout"><option value="split">题目和答案分开</option><option value="inline">每题后附答案</option></select></label><div id="km-export-actions" class="export-shortcut"></div><p id="km-export-status" class="muted" role="status"></p></footer>');
     if (e.historyOnly) { kmExportDrawHistory(); return; }
     $('#km-export-cat',e.root).value=e.cat; $('#km-export-query',e.root).value=e.query;
     $('#km-export-format',e.root).value=e.format; $('#km-export-layout',e.root).value=e.layout;
@@ -81,15 +82,15 @@
     e.orderPage=Math.min(e.orderPage,Math.max(0,Math.ceil(e.selected.length/size)-1));
     $('#km-export-count',e.root).textContent=e.selected.length+' 题';
     $('#km-export-available',e.root).innerHTML='<p class="muted">符合筛选 '+list.length+' 题</p>'+list.slice(e.page*size,(e.page+1)*size).map(function(it){
-      var desc=it.tags.join(' · '), snippet=(it.q.snip || '').replace(/[\r\n]+/g,' ').slice(0,90);
-      return '<label class="export-row"><input type="checkbox" data-export-id="'+esc(it.id)+'"'+(selected[it.id]?' checked':'')+'><span><b>'+esc(it.label)+'</b>'+(desc?'<small>'+esc(desc)+'</small>':'')+(snippet?'<small>'+esc(snippet)+'</small>':'')+'</span></label>';
+      var desc=it.tags.join(' · ');
+      return '<label class="export-row"><input type="checkbox" data-export-id="'+esc(it.id)+'"'+(selected[it.id]?' checked':'')+'><span><b>'+esc(it.label)+'</b>'+(desc?'<small>'+esc(desc)+'</small>':'')+'<small class="stem-preview">'+stemPreview(it.q,e.query)+'</small></span></label>';
     }).join('')+kmExportPager('page',e.page,list.length,size);
     $('#km-export-order',e.root).innerHTML=(e.selected.length?'':'<p class="empty">先勾选题目，或加入当前筛选。</p>')+e.selected.slice(e.orderPage*size,(e.orderPage+1)*size).map(function(id,i){
       var pos=e.orderPage*size+i;return '<div class="export-row export-ordered"><span><b>'+(pos+1)+'. '+esc(e.byId[id].label)+'</b></span><div class="export-row-buttons"><button class="btn" data-act="export-move" data-i="'+pos+'" data-delta="-1" aria-label="上移"'+(pos===0?' disabled':'')+'>↑</button><button class="btn" data-act="export-move" data-i="'+pos+'" data-delta="1" aria-label="下移"'+(pos+1>=e.selected.length?' disabled':'')+'>↓</button><button class="btn" data-act="export-position" data-i="'+pos+'">移到</button><button class="btn" data-act="export-remove" data-i="'+pos+'" aria-label="移除">×</button></div></div>';
     }).join('')+kmExportPager('orderPage',e.orderPage,e.selected.length,size);
     var btn=function(part,text){return '<button class="btn primary" data-act="export-save" data-part="'+part+'"'+(!e.selected.length || kmExportPending?' disabled':'')+'>'+text+'</button>';};
     $('#km-export-actions',e.root).innerHTML=e.layout==='inline'?btn('inline','导出完整题单'):btn('questions','导出题目')+btn('answers','导出答案');
-    $('#km-export-status',e.root).textContent=kmExportPending?'正在准备文件…':e.format==='pdf'?'在 Android 打印界面选择「另存为 PDF」。':'会打开系统保存窗口，可在 Word 或 WPS 中编辑。';
+    $('#km-export-status',e.root).textContent=kmExportPending?'正在准备文件…':e.format==='pdf'?'打印时选择「另存为 PDF」':'';
   }
   function kmExportDrawHistory(){
     var slot=$('#km-export-history-list',kmExportEditor.root);
@@ -121,6 +122,14 @@
     }
     setTimeout(function(){
       try {
+        rows = rows.map(function(row){
+          var q = row.q;
+          if (!q.pdf) return row;
+          return Object.assign({},row,{q:Object.assign({},q,{
+            h:part==='answers' ? '' : inlinePdfImages(q.h),
+            x:part==='questions' ? '' : inlinePdfImages(q.x)
+          })});
+        });
         if (format==='word') {
           send(JSON.stringify(kmWordDocument(title,rows.map(function(row,i){return {label:(i+1)+'. '+row.label,q:row.q};}),part)));
         } else {
@@ -146,6 +155,7 @@
   };
   document.addEventListener('change',function(ev){
     var e=kmExportEditor, t=ev.target; if(!e || !e.root.contains(t)) return;
+    if(t.closest('.export-row-buttons')) return;
     if(t.id==='km-export-cat'){e.cat=t.value;e.page=0;}
     else if(t.id==='km-export-format') e.format=t.value;
     else if(t.id==='km-export-layout') e.layout=t.value;
@@ -164,7 +174,24 @@
     if(act==='export-close') {kmExportClose();return;}
     if(!e) return;
     if(act==='export-restore'){var record=kmExportHistory[i];if(record)kmExportOpen(record.source,record);return;}
-    if(act==='export-forget'){if(confirm('仅删除应用内的导出记录，不删除你已保存的文档。继续？')){kmExportHistory.splice(i,1);save('km.export.history',kmExportHistory);kmExportDrawHistory();}return;}
+    if(act==='export-forget'){
+      var actions=b.parentElement;
+      actions.innerHTML='<span>仅删除记录，保留文件</span><button class="btn" data-act="export-cancel">取消</button><button class="btn" data-act="export-confirm" data-i="'+i+'">确认删除</button>';
+      return;
+    }
+    if(act==='export-cancel'){kmExportDrawHistory();return;}
+    if(act==='export-confirm'){
+      kmExportHistory.splice(i,1);save('km.export.history',kmExportHistory);kmExportDrawHistory();return;
+    }
+    if(act==='export-position'){
+      var row=b.parentElement;
+      row.innerHTML='<label>移到第 <input type="number" inputmode="numeric" min="1" max="'+e.selected.length+'" value="'+(i+1)+'" required> 题</label><button class="btn" data-act="export-reset">取消</button><button class="btn" data-act="export-place" data-i="'+i+'">确定</button>';
+      var input=$('input',row);
+      input.focus();input.select();
+      input.onkeydown=function(event){if(event.key==='Enter') $('[data-act="export-place"]',row).click();};
+      return;
+    }
+    if(act==='export-reset'){kmExportDraw();return;}
     if(act==='export-save'){kmExportSave(b.dataset.part);return;}
     if(act==='export-add-filter' || act==='export-remove-filter'){
       var keys=Object.create(null); kmExportVisible(e).forEach(function(it){keys[it.id]=true;});
@@ -172,9 +199,13 @@
       else e.selected=e.selected.filter(function(id){return !keys[id];});
     } else if(act==='export-page') e[b.dataset.field]+=Number(b.dataset.delta);
     else if(act==='export-remove') e.selected.splice(i,1);
-    else if(act==='export-move' || act==='export-position') {
+    else if(act==='export-move' || act==='export-place') {
       var dest=i+Number(b.dataset.delta);
-      if(act==='export-position'){var answer=prompt('输入新位置（1–'+e.selected.length+'）',String(i+1));if(!answer)return;dest=Number(answer)-1;}
+      if(act==='export-place'){
+        var position=$('input',b.parentElement);
+        if(!position.reportValidity())return;
+        dest=Number(position.value)-1;
+      }
       if(dest%1===0 && dest>=0 && dest<e.selected.length){e.selected.splice(dest,0,e.selected.splice(i,1)[0]);e.orderPage=Math.floor(dest/36);}
     } else return;
     kmExportDraw();

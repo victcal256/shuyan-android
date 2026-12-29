@@ -18,9 +18,9 @@ def main():
     args = sys.argv[1:]
     demo = args == ['--demo']
     if not demo:
-        if len(args) != 2 or any(arg.startswith('-') for arg in args):
-            raise SystemExit('Usage: build_study.py LEGACY_APK QUESTION_DATABASE | --demo')
-        apk_in, database = (Path(arg).resolve(strict=True) for arg in args)
+        if len(args) != 1 or any(arg.startswith('-') for arg in args):
+            raise SystemExit('Usage: build_study.py QUESTION_DATABASE | --demo')
+        database = Path(args[0]).resolve(strict=True)
     jar = next((SDK / 'platforms').glob('*/android.jar'))
     out = HERE / 'studio-out' / uuid4().hex[:10]
     assets, classes, dex = (out / name for name in ('assets', 'classes', 'dex'))
@@ -41,7 +41,7 @@ def main():
         if demo:
             run(sys.executable, web, output, '--demo', *flags)
         else:
-            run(sys.executable, web, apk_in, output, '--database', database, *flags)
+            run(sys.executable, web, output, '--database', database, *flags)
 
     build_web(assets / 'index.html')
     shutil.copyfile(ROOT / 'app' / 'ai-vendor' / 'KaTeX-LICENSE', assets / 'KaTeX-LICENSE.txt')

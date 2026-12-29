@@ -112,15 +112,25 @@
     function cap(x,n){ return x.length>n ? x.slice(0,n)+'\n[内容较长，以下省略]' : x; }
     function question(q, name, flash) {
       var figures = { images:[], found:0, skipped:0, size:0 };
-      var stem = fragmentText(q.h, figures, flash), options = (q.o || []).map(function(o){return o.k+'. '+cap(fragmentText(o.h,figures,flash),2000);});
+      function pdfText(html,text) {
+        var note = '';
+        if (flash) {
+          try { note = fragmentText(inlinePdfImages(html),figures,true); }
+          catch (e) { figures.skipped++; }
+        }
+        return text+'\n'+note;
+      }
+      var stem = q.pdf ? pdfText(q.h,q.txt) : fragmentText(q.h, figures, flash);
+      var options = (q.pdf ? [] : q.o || []).map(function(o){return o.k+'. '+cap(fragmentText(o.h,figures,flash),2000);});
       var missing = !figures.found && /如图|图中|图示|下图|上图|所示图|图所示|配图/.test(stem);
-      var solution = fragmentText(q.x,figures,flash);
-      var choice = options.length && /^[A-F]$/i.test(String(q.a || '').trim()) ? String(q.a).trim() : '';
+      var solution = q.pdf ? pdfText(q.x,q.solution && q.solution.length>25 ? q.solution : '') : fragmentText(q.x,figures,flash);
+      var choice = (q.pdf || options.length) && /^[A-F]$/i.test(String(q.a || '').trim()) ? String(q.a).trim() : '';
       // Non-choice q.a may be flattened KaTeX HTML (e.g. 1/2 becomes 21).
       // Only use a labeled answer reconstructed from the original solution.
       var labeled = !options.length && solution.match(/^[ \t]*(?:【(?:参考)?答案】|(?:参考)?答案[：:])[ \t]*(?:\n[ \t]*){0,2}(?!【|(?:参考)?解析[：:])(\S[^\n]*)/m);
       var answer = choice || (labeled ? cap(labeled[1].trim(),1000) : '');
       var ctx = '题目来源：' + name + '\n题型：' + q.s + '\n\n【题干】\n' + cap(stem,10000);
+      if (q.pdf) ctx += '\n[PDF 提取文字的分式、上下标可能丢失。以原图为准，缺图且公式不清时请用户确认。]';
       if (missing) ctx += '\n[题干提到图，但题库没有这张题干配图；不得猜测曲线或数据。]';
       if (options.length) ctx += '\n\n【选项】\n' + options.join('\n');
       if (answer) ctx += '\n\n【参考答案】\n' + answer;

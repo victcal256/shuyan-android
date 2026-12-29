@@ -68,11 +68,12 @@
       var progress = readJson('km.progress', {});
       var count = 0;
       if (progress && typeof progress === 'object') {
+        var existing = new Set(db.attempts.map(function (a) { return a.id; }));
         Object.keys(progress).forEach(function (qid) {
           var v = progress[qid];
           if (!v || typeof v !== 'object' || (v.r !== 1 && v.r !== -1)) return;
           var id = 'legacy:' + qid;
-          if (db.attempts.some(function (a) { return a.id === id; })) return;
+          if (existing.has(id)) return;
           var ts = Number(v.t);
           db.attempts.push({
             id: id, token: null, qid: qid, session_id: null,
@@ -360,21 +361,32 @@
       if (!saved.ok) return { ok: false, duplicate: false, attempt: null, error: saved.error };
       return { ok: true, duplicate: false, attempt: attempt, error: '' };
     }
+    function compareAttempts(a, b) {
+      return (Number(a.submitted_at) || 0) - (Number(b.submitted_at) || 0) ||
+        (Number(a.created_at) || 0) - (Number(b.created_at) || 0);
+    }
     function attemptsFor(qid) {
       init();
-      return db.attempts.filter(function (a) { return a.qid === qid; }).sort(function (a, b) {
-        return (a.submitted_at || 0) - (b.submitted_at || 0) || a.created_at - b.created_at;
+      return db.attempts.filter(function (a) { return a.qid === qid; }).sort(compareAttempts);
+    }
+    function attemptTotals(visit) {
+      var totals = { total: 0, correct: 0, first: 0, firstCorrect: 0, legacy: 0, sessions: db.sessions.length };
+      db.attempts.forEach(function (a) {
+        if (a.legacy) { totals.legacy++; return; }
+        totals.total++;
+        if (a.is_correct) totals.correct++;
+        if (a.is_first === true) {
+          totals.first++;
+          if (a.is_correct) totals.firstCorrect++;
+        }
+        if (visit) visit(a);
       });
+      totals.repeat = totals.total - totals.first;
+      return totals;
     }
     function stats() {
       init();
-      var all = db.attempts.filter(function (a) { return !a.legacy; });
-      var correct = all.filter(function (a) { return a.is_correct; }).length;
-      var first = all.filter(function (a) { return a.is_first === true; });
-      var firstCorrect = first.filter(function (a) { return a.is_correct; }).length;
-      return { total: all.length, correct: correct, first: first.length,
-        firstCorrect: firstCorrect, repeat: all.length - first.length,
-        legacy: db.attempts.length - all.length, sessions: db.sessions.length };
+      return attemptTotals();
     }
     function sessionSpans(s, at) {
       at = Number(at) || now();
@@ -410,16 +422,19 @@
     function overview(at) {
       init();
       at = Number(at) || now();
-      var all = db.attempts.filter(function (a) { return !a.legacy; });
-      var first = all.filter(function (a) { return a.is_first === true; });
-      var correct = all.filter(function (a) { return a.is_correct; }).length;
-      var firstCorrect = first.filter(function (a) { return a.is_correct; }).length;
-      var seen = {}, questions = 0;
-      all.forEach(function (a) { if (!seen[a.qid]) { seen[a.qid] = 1; questions++; } });
+      var seen = new Set(), recent = [];
       var day = new Date(at); day.setHours(0, 0, 0, 0);
       var todayStart = day.getTime(), totalMs = 0, todayMs = 0, todayAttempts = 0, todaySessions = 0;
-      all.forEach(function (a) {
+      var totals = attemptTotals(function (a) {
+        seen.add(a.qid);
         if ((Number(a.submitted_at) || 0) >= todayStart) todayAttempts++;
+        // Imported attempts may be out of order. Keep only the five newest.
+        var i = recent.length;
+        while (i && compareAttempts(a, recent[i - 1]) >= 0) i--;
+        if (i < 5) {
+          recent.splice(i, 0, a);
+          if (recent.length > 5) recent.pop();
+        }
       });
       db.sessions.forEach(function (s) {
         if (s.status === 'cancelled') return;
@@ -430,15 +445,15 @@
         });
         if (todayPart > 0) { todayMs += todayPart; todaySessions++; }
       });
-      var recent = all.slice().sort(function (a, b) {
-        return (Number(a.submitted_at) || 0) - (Number(b.submitted_at) || 0) || (a.created_at || 0) - (b.created_at || 0);
-      }).slice(-5).reverse().map(function (a) {
+      totals.questions = seen.size;
+      totals.totalMs = totalMs;
+      totals.todayMs = todayMs;
+      totals.todayAttempts = todayAttempts;
+      totals.todaySessions = todaySessions;
+      totals.recent = recent.map(function (a) {
         return { id: a.id, qid: a.qid, ok: !!a.is_correct, at: a.submitted_at, source: a.source, duration: a.duration_ms, number: a.attempt_number };
       });
-      return { total: all.length, correct: correct, first: first.length, firstCorrect: firstCorrect,
-        repeat: all.length - first.length, legacy: db.attempts.length - all.length,
-        questions: questions, sessions: db.sessions.length, totalMs: totalMs, todayMs: todayMs,
-        todayAttempts: todayAttempts, todaySessions: todaySessions, recent: recent };
+      return totals;
     }
     function restoreBackup() {
       var b = readJson(BACKUP, null);
@@ -553,7 +568,7 @@
     };
   })();
 
-  /* v2.3.11: small, honest learning-data panel. No fake history, no full dashboard. */
+  /* Learning overview and statistics */
   function studyDataPct(part, total) { return total ? Math.round(part * 100 / total) + '%' : '—'; }
   function studyDataTime(ms) {
     var seconds = Math.floor(Math.max(0, Number(ms) || 0) / 1000);
@@ -574,16 +589,15 @@
     } catch (e) { return { text: qid, hash: '' }; }
   }
   var studyDataSources = { paper: '整卷', chapter: '章节', topic: '知识点', random: '随机', wrong: '错题本', favs: '收藏', search: '搜索', custom: '自定义' };
-  var kmStudyDataPreviousMe = meHTML;
-  meHTML = function () {
-    var html = kmStudyDataPreviousMe(), ov;
-    try { ov = StudyDB.overview(); } catch (e) { return html; }
+  function studyOverviewHTML() {
+    var ov;
+    try { ov = StudyDB.overview(); } catch (e) { return ''; }
     var h = '<div class="sec-title study-title" data-go="#/stats/7"><span>学习数据</span><span class="study-more">查看统计 ›</span></div><div class="card study-data">';
     if (!ov.total && !ov.totalMs) {
-      h += '<p class="study-data-empty">提交作答后，可在学习统计中查看练习表现。</p>';
+      h += '<p class="study-data-empty">暂无作答记录</p>';
     } else {
       h += '<div class="study-kpis">' +
-        '<div class="study-kpi"><b>' + ov.total + '</b><span>正式作答</span><small>今日 +' + ov.todayAttempts + '</small></div>' +
+        '<div class="study-kpi"><b>' + ov.total + '</b><span>作答次数</span><small>今日 +' + ov.todayAttempts + '</small></div>' +
         '<div class="study-kpi"><b>' + studyDataTime(ov.totalMs) + '</b><span>有效学习</span><small>今日 ' + studyDataTime(ov.todayMs) + '</small></div>' +
         '</div>';
       h += '<p class="study-data-note">覆盖 ' + ov.questions + ' 道题 · ' + ov.sessions + ' 次练习' +
@@ -601,12 +615,10 @@
         });
       }
     }
-    h += '</div>';
-    var marker = '<div class="entry tap" data-go="#/favs">';
-    return html.indexOf(marker) >= 0 ? html.replace(marker, h + marker) : html;
-  };
+    return h + '</div>';
+  }
+
   var statView = { period: '7', from: '', to: '', chart: 'accuracy' };
-  window.__statView = statView;
 
   function statOptions() {
     var period = statView.period;
@@ -701,5 +713,4 @@
     }
     return h + '</main>' + navbar('me');
   }
-  try { window.studyStatsHTML = studyStatsHTML; } catch (e) {}
   try { window.StudyDB = StudyDB; } catch (e) {}

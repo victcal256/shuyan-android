@@ -5,10 +5,26 @@
   var savedStudies = study && Array.isArray(study.savedStudies) ? study.savedStudies : [];
   if (study && Array.isArray(study.items)) delete study.savedStudies;
   else study = null;
+  // Never remap an early paper by position. Keep unavailable items for later recovery.
+  [study].concat(savedStudies).forEach(function(list){
+    if (!list || !Array.isArray(list.items)) return;
+    var current = list.items[list.pos];
+    var unavailable = list.items.filter(function(it){ return !validItem(it); });
+    if (!unavailable.length) return;
+    list.archivedItems = (list.archivedItems || []).concat(unavailable);
+    list.items = list.items.filter(validItem);
+    list.pos = Math.max(0,list.items.indexOf(current));
+    list.archivedResults = list.archivedResults || {};
+    Object.keys(list.results || {}).forEach(function(id){
+      if (availableQuestion(id)) return;
+      list.archivedResults[id] = list.results[id];
+      delete list.results[id];
+    });
+  });
   var studyFromShelf = false;
   var studyOpen = false;
   var studyMap = false;
-  var studyDbState = StudyDB.init();
+  StudyDB.init();
   var qClock = { id: null, since: 0, ms: 0, active: false };
 
   function monoNow() {
@@ -47,14 +63,15 @@
       if (old && (old.status === 'active' || old.status === 'paused')) return old;
     }
     var previousIds = studySessionIds(study);
+    var completed = studyCount();
     var r = StudyDB.beginSession({
       source: study.source || studySource(study.back),
       title: study.title || '', back: study.back || '',
       total: study.items ? study.items.length : 0,
-      completed: study.results ? Object.keys(study.results).length : 0,
-      legacyResults: study.results ? Object.keys(study.results).length : 0
+      completed: completed,
+      legacyResults: completed
     });
-    if (!r.ok) { studyDbState = { ok: false, error: r.error }; return null; }
+    if (!r.ok) return null;
     study.sessionId = r.session.id;
     study.sessionIds = previousIds.concat(study.sessionId);
     if (!study.qTimes) study.qTimes = {};
@@ -123,7 +140,7 @@
   function studioIcon(name) {
     return '<svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">' + ICON[name] + '</svg>';
   }
-  navbar = function (active) {
+  function navbar(active) {
     var items = [['home','首页'],['papers','试卷'],['tags','知识点'],['search','搜索'],['me','我的']];
     var practiceSection = study && sectionOf(study.back);
     if (active === 'practice') active = practiceSection || 'home';
@@ -132,7 +149,7 @@
       return '<a href="' + (home ? '#/' : '#/' + key) + '"' + (home ? ' data-go="#/"' : ' data-tab="' + key + '"') +
         (on ? ' class="on" aria-current="page"' : '') + '>' + studioIcon(key) + '<span>' + it[1] + '</span></a>';
     }).join('') + '</nav>';
-  };
+  }
   // A render can also be a filter, a grade or a preference change.
   // Only animate the part that actually changed.
   function animateScreen(hash, oldPosition, oldReview, oldTab, oldChart) {
@@ -293,12 +310,16 @@
     }
     card(study, -1);
     savedStudies.forEach(card);
+    var archived = [study].concat(savedStudies).reduce(function(n,list){
+      return n + (list && list.archivedItems ? list.archivedItems.length : 0);
+    },0);
     var filters = [['all','全部'], ['pending','进行中'], ['finished','已完成']];
     var controls = '<div class="shelf-filter" role="group" aria-label="筛选题单">' + filters.map(function (item) {
       return '<button data-act="study-filter" data-v="' + item[0] + '" aria-pressed="' +
         (shelfFilter === item[0]) + '">' + item[1] + '</button>';
     }).join('') + '</div>';
     return topbar('已保存题单', lists.length + ' 组', '#/') + '<main class="main study-shelf">' +
+      (archived ? '<p class="muted">旧题单中有 ' + archived + ' 道题无法匹配新卷，记录已保留。</p>' : '') +
       (lists.length ? controls : '') +
       (rows.length ? '<ul class="study-shelf-list">' + rows.join('') + '</ul>' :
         '<div class="surface">' + (lists.length ? '这个分类下还没有题单。' : '还没有题单，先开始一组练习吧。') + '</div>') +
@@ -368,7 +389,7 @@
     var report = StudyStats.report({ from: today.getTime(), to: tomorrow.getTime(), bucket: 'day' }).kpis;
     var done = report.total, goal = sets.goal;
     return '<section class="day-plan"><header><b>今日练习</b><label>目标' +
-      '<select data-act="study-goal" aria-label="每日作答目标">' + [5, 10, 15, 20, 30].map(function (n) {
+      '<select data-act="study-goal" aria-label="每日作答目标">' + dailyGoals.map(function (n) {
         return '<option value="' + n + '"' + (n === goal ? ' selected' : '') + '>' + n + ' 次</option>';
       }).join('') + '</select></label></header>' +
       '<a href="#/stats/7" data-go="#/stats/7"><span class="day-total">已答 <b>' + done +
@@ -376,10 +397,10 @@
       '<span class="meter" role="progressbar" aria-label="今日作答目标" aria-valuenow="' + Math.min(done, goal) +
       '" aria-valuemax="' + goal + '"><i style="width:' + Math.min(100, done * 100 / goal) + '%"></i></span></section>';
   }
-  homeHTML = function () {
+  function homeHTML() {
     var has = activeStudy(), done = has ? studyCount() : 0;
     var complete = has && done >= study.items.length;
-    var randomLabel = '随机练 ' + Math.min(totalQ(), 10) + ' 题';
+    var randomLabel = '随机练 ' + Math.min(totalQuestions, 10) + ' 题';
     var h = topbar('考研数学练习台', '') + '<main class="main dashboard">';
     h += '<section class="dash-hero">' + deskIllustration() + '<div class="hero-copy">' +
       '<h2>' + (has ? (complete ? '上次练习' : '继续练习') : '开始练习') + '</h2>';
@@ -388,7 +409,7 @@
         '</b><small>已答 ' + done + ' / ' + study.items.length + ' 题 · ' +
         (complete ? '已完成' : '停在第 ' + (study.pos + 1) + ' 题') + '</small></a>';
     } else {
-      h += '<p>' + P.length + ' 套试卷 · ' + totalQ().toLocaleString('en-US') + ' 道真题</p>';
+      h += '<p>' + P.length + ' 套试卷 · ' + totalQuestions.toLocaleString('en-US') + ' 道真题</p>';
     }
     h += '<div class="hero-actions">' + (has ?
       '<a class="hero-primary" href="#/practice" data-go="#/practice">' + (complete ? '回看题单' : '返回题目') + studioIcon('arrow') + '</a>' :
@@ -396,32 +417,28 @@
       '<a class="hero-secondary" href="#/mix" data-go="#/mix">自选组卷</a></div></div></section>';
     h += todayHTML();
     h += '<div class="dash-columns"><section class="dash-panel"><h3>专项练习</h3>' +
-      dashboardLink('papers','历年试卷', P.length + ' 套 · 可只练未做题','#/papers') +
+      dashboardLink('papers','历年试卷', P.length + ' 套','#/papers') +
       dashboardLink('tags','知识点','高数、线代、概率统计','#/tags') +
       (has ? '<button class="dash-link quick-random" data-act="studio-random"><span class="dash-icon">' + studioIcon('shuffle') +
-        '</span><span class="dash-copy"><b>' + randomLabel + '</b><small>跨试卷抽题，自动去重</small></span>' + studioIcon('arrow') + '</button>' :
-        dashboardLink('search','搜索题目','按题干或知识点组题','#/search')) + '</section>' +
+        '</span><span class="dash-copy"><b>' + randomLabel + '</b><small>全部试卷</small></span>' + studioIcon('arrow') + '</button>' :
+        dashboardLink('search','搜索题目','题干或知识点','#/search')) + '</section>' +
       '<section class="dash-panel"><h3>复习与续练</h3>' +
       dashboardLink('lists','已保存题单',(savedStudies.filter(validStudy).length + (has ? 1 : 0)) + ' 组','#/study-lists') +
-      dashboardLink('wrong','错题本',wrongList().length + ' 题待订正','#/wrong') +
+      dashboardLink('wrong','错题本',wrongList().length + ' 题','#/wrong') +
       dashboardLink('star','我的收藏',availableFavorites().length + ' 题','#/favs');
     return h + '</section></div></main>' + navbar('home');
-  };
+  }
 
   var mix = { track: '', subject: '', scope: 'all', count: '10' };
   var scopes = { all: '全部', pending: '未做题', wrong: '错题', favs: '收藏' };
   function mixHTML() {
-    var pool = mix.subject ? secList(mix.subject).map(function (pair) {
-      return { pid: P[pair[0]].id, qi: pair[1] };
-    }) : allItems();
-    var tracks = Object.create(null);
-    P.forEach(function (paper) { tracks[paper.id] = paper.tr; });
+    var pool = mix.subject ? secList(mix.subject).map(indexItem) : allItems();
     var eligible = pool.filter(function (it) {
       var id = studyId(it);
-      if (mix.track && tracks[it.pid] !== mix.track) return false;
+      if (mix.track && paperById(it.pid).tr !== mix.track) return false;
       if (mix.scope === 'pending') return !progress[id];
       if (mix.scope === 'wrong') return progress[id] && progress[id].r < 0;
-      if (mix.scope === 'favs') return !!favSet[id];
+      if (mix.scope === 'favs') return favorites.has(id);
       return true;
     });
     var items = drawRandomItems(eligible, Number(mix.count));
@@ -445,36 +462,12 @@
       '<button class="btn primary" data-act="studio-start"' + (items.length ? '' : ' disabled') +
       '>开始练习' + studioIcon('arrow') + '</button></div></section></main>' + navbar('home');
   }
-  var basePaper = paperHTML, baseTag = tagHTML, baseSec = secHTML, baseList = listHTML, baseSearch = searchHTML, baseRandom = randomHTML;
-  function injectActions(html, title, opts) {
-    var bar = '<section class="practice-entry"><div><strong>' + esc(title) + '</strong><small>逐题作答 · 退出后可从首页继续</small></div><div class="practice-entry-actions">' + opts + '</div></section>';
-    return html.replace('<div class="main">','<div class="main">' + bar);
+  function practiceEntry(title, label, allowPending) {
+    var actions = buildArm(label || '开始练习', 'studio-start', 'primary');
+    if (allowPending) actions += buildArm('只练未做题', 'studio-pending');
+    return '<section class="practice-entry"><div><strong>' + esc(title) +
+      '</strong><small>可从首页继续</small></div><div class="practice-entry-actions">' + actions + '</div></section>';
   }
-  paperHTML = function (pid) {
-    var html = basePaper(pid);
-    return paperById(pid) ? injectActions(html, '套卷练习', buildArm('顺序练习','studio-start','primary') + buildArm('只练未做题','studio-pending')) : html;
-  };
-  tagHTML = function (a, b, c) { return injectActions(baseTag(a,b,c), '知识点练习', buildArm('开始练习','studio-start','primary')); };
-  secHTML = function (a, b) { return injectActions(baseSec(a,b), '专项练习', buildArm('开始练习','studio-start','primary')); };
-  listHTML = function (title, ids, back) {
-    var html = baseList(title, ids, back);
-    ctx.title = title;
-    return ids.length ? injectActions(html, title === '错题本' ? '错题重做' : '收藏练习', buildArm(title === '错题本' ? '重新作答' : '开始练习','studio-start','primary')) : html;
-  };
-  randomHTML = function (kind, arg) {
-    // Keep the old preview route; the button starts the exact previewed selection.
-    var html = baseRandom(kind, arg);
-    return injectActions(html.replace('随机练习 · 10 题', '随机练习 · ' + ctx.list.items.length + ' 题'), '本组随机题', buildArm('开始练习','studio-start','primary')) + navbar(kind === 'paper' ? 'papers' : (kind === 'all' ? 'home' : 'tags'));
-  };
-  searchHTML = function () {
-    return baseSearch().replace('id="q" type="search"','id="q" type="search" aria-label="搜索真题"');
-  };
-  var baseUp = upHash;
-  upHash = function () {
-    if (workingRoute() === '#/study-lists' || workingRoute() === '#/mix') return '#/';
-    if (workingRoute() === '#/practice') return studyFromShelf ? '#/study-lists' : (activeStudy() && study.back || '#/');
-    return baseUp();
-  };
 
   function optionKey(q) {
     var a = String(q.a || '').trim().toUpperCase();
@@ -483,7 +476,7 @@
   function practiceHTML() {
     if (!activeStudy()) return topbar('单题练习', '', '#/') + '<main class="main"><p class="empty">还没有练习，请先选择一组题目。</p></main>' + navbar('home');
     var pos = study.pos, len = study.items.length, it = study.items[pos], p = paperById(it.pid), q = paperData(it.pid).q[it.qi];
-    var id = studyId(it), rec = study.results[id], show = !!rec || studyOpen, auto = optionKey(q), favorite = !!favSet[id], done = studyCount();
+    var id = studyId(it), rec = study.results[id], show = !!rec || studyOpen, auto = optionKey(q), favorite = favorites.has(id), done = studyCount();
     var currentSession = done < len ? ensureStudySession() : null;
     if (currentSession && currentSession.status === 'paused' && document.visibilityState !== 'hidden') {
       StudyDB.resumeSession(currentSession.id);
@@ -500,8 +493,8 @@
       '<button class="iconbtn study-fav ' + (favorite ? 'on' : '') + '" data-act="study-fav" aria-pressed="' + favorite + '" aria-label="收藏本题">' + studioIcon('star') + '</button></header>';
     h += '<div class="stem">' + q.h + '</div>';
     if (q.o && q.o.length) {
-      h += '<div class="opts">' + q.o.map(function (o) {
-        var k = o.k.toUpperCase(), cl = rec && auto ? (k === auto ? ' correct' : (k === rec.k ? ' wrong' : '')) : '';
+      h += '<div class="opts' + (q.pdf ? ' pdf-options' : '') + '">' + q.o.map(function (o) {
+        var k = o.k.toUpperCase(), cl = rec && auto ? (k === auto ? ' correct' : (k === rec.k && rec.r < 0 ? ' wrong' : '')) : '';
         var inner = '<b>' + esc(o.k) + '</b><span class="ohtml">' + o.h + '</span>' + (cl === ' correct' ? '<span class="option-flag">正确答案</span>' : cl === ' wrong' ? '<span class="option-flag">你的选择</span>' : '');
         if (!auto) return '<div class="opt">' + inner + '</div>';
         return '<button class="opt' + cl + '" data-act="study-option" data-k="' + esc(k) + '"' + (rec ? ' disabled' : '') + '>' + inner + '</button>';
@@ -509,12 +502,12 @@
     }
     if (q.g && q.g.length) h += '<div class="tags">' + q.g.map(function (g) { return '<span class="tag">' + esc(g) + '</span>'; }).join('') + '</div>';
     h += '<div class="study-actions">' + buildArm(show ? '跳到解析' : '查看答案与解析', 'study-reveal', show ? '' : 'primary') + aiButton(it.pid, it.qi) + '</div></section>';
-    var review = '<aside id="study-review" class="study-review surface" tabindex="-1"><header class="review-head"><div><span class="eyebrow">复盘</span><h2>答案与解析</h2></div>' +
-      (rec ? '<span class="state-label ' + (rec.r > 0 ? 'ok' : 'bad') + '">' + (rec.r > 0 ? '✓ 答对' : '× 答错') + '</span>' : '') + '</header>';
+    var review = '<aside id="study-review" class="study-review surface" tabindex="-1"><header class="review-head"><div><h2>答案与解析</h2></div>' +
+      (rec ? '<span class="state-label ' + (rec.r > 0 ? 'ok' : 'bad') + '">' + (auto && rec.k && (auto === rec.k) !== (rec.r > 0) ? cardResult(auto,rec) : (rec.r > 0 ? '✓ 答对' : '× 答错')) + '</span>' : '') + '</header>';
     if (!show) {
-      review += '<p class="review-placeholder">' + (auto ? '选一个选项即可判分。也可以先独立思考，再手动展开解析。' : '先在草稿纸上算一遍，再展开解析并自评。') + '</p>';
+      review += '<p class="review-placeholder">' + (auto ? '选好答案后自动判分。' : '查看解析后可自行判分。') + '</p>';
     } else {
-      if (auto) review += '<div class="answerchip"><b>参考答案</b>' + esc(auto) + '</div>';
+      if (auto && !/class="correct-answer-text"/.test(q.x || '')) review += '<div class="answerchip"><b>参考答案</b>' + esc(auto) + '</div>';
       review += '<div class="sol">' + (q.x || '<p class="muted">这道题暂未收录解析。</p>') + '</div>';
       if (!auto && !rec) review += '<div class="study-actions"><span class="muted">对照解析自评</span>' + buildArm('答对了', 'study-ok', 'grade-ok') + buildArm('答错了', 'study-bad', 'grade-bad') + '</div>';
     }
@@ -548,7 +541,7 @@
     });
     if (!result.ok) { toast('学习记录保存失败，请重试。'); return; }
     progress[id] = { r: grade, k: key, t: submitted };
-    persist();
+    save('km.progress', progress);
     markCard(card, q, progress[id]);
   }
   function editStudyResult(key, grade) {
@@ -557,7 +550,7 @@
     var it = study.items[study.pos], q = paperData(it.pid).q[it.qi], auto = optionKey(q);
     var duration = clockSubmit();
     var session = ensureStudySession();
-    var completed = Object.keys(study.results).length + 1;
+    var completed = studyCount() + 1;
     var submitted = Date.now();
     var recorded = StudyDB.recordAttempt({
       token: (study.sessionId || 'nostudy') + ':' + id + ':' + submitted.toString(36) + ':' + Math.random().toString(36).slice(2, 8),
@@ -579,7 +572,7 @@
     }
     study.results[id] = progress[id] = { r: grade, k: key, t: submitted };
     if (completed === study.items.length && session) StudyDB.endSession(session.id, 'completed');
-    studyOpen = true; persist(); saveStudy(); refreshStudy(!key);
+    studyOpen = true; save('km.progress', progress); saveStudy(); refreshStudy(!key);
   }
   function focusStudy(el) {
     if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
@@ -615,7 +608,11 @@
   window.addEventListener('pageshow', function () { studyVisibility(false); });
   document.addEventListener('click', function (e) {
     var btn = e.target.closest('[data-act]');
-    if (!btn) return;
+    if (!btn) {
+      var card=e.target.closest('.study-shelf-item');
+      if(card) $('.study-shelf-status',card).click();
+      return;
+    }
     var act = btn.getAttribute('data-act');
     if (act.indexOf('studio-') !== 0 && act.indexOf('study-') !== 0) return;
     if (act === 'study-filter') {
@@ -684,8 +681,6 @@
     } else if (act === 'study-ok' || act === 'study-bad') {
       if (!optionKey(q) && studyOpen) editStudyResult(null, act === 'study-ok' ? 1 : -1);
     } else if (act === 'study-fav') {
-      if (favSet[id]) { delete favSet[id]; favs = favs.filter(function (x) { return x !== id; }); }
-      else { favSet[id] = 1; favs.push(id); }
-      btn.classList.toggle('on', !!favSet[id]); btn.setAttribute('aria-pressed', String(!!favSet[id])); persist();
+      toggleFavorite(id, btn);
     }
   });

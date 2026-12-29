@@ -47,8 +47,11 @@ const load = async (url, selector) => {
   await call('Page.navigate', {url});
   await until(() => page(`document.readyState === 'complete' && !!document.querySelector(${JSON.stringify(selector)})`), selector);
 };
-async function shot(name) {
-  await page('window.scrollTo(0,0); document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))');
+async function shot(name, scrollTop = 0) {
+  await page(`window.scrollTo(0,${scrollTop}); document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))`);
+  const bevels=await page(`Array.from(document.querySelectorAll('button')).filter(b=>b.offsetWidth &&
+    /outset|ridge|groove|inset/.test(getComputedStyle(b).borderStyle)).map(b=>b.dataset.act || b.className)`);
+  assert.deepEqual(bevels,[],name+' has raised button edges: '+bevels.join(', '));
   const {data} = await call('Page.captureScreenshot', {format:'png',fromSurface:true});
   await writeFile(join(output,name), Buffer.from(data,'base64'));
 }
@@ -106,10 +109,30 @@ try {
   await shot('mix-phone.png');
   await resize(320,640);
   await noPageOverflow();
+  await go('#/tags','.tree');
+  await clicked('.tree > details > summary');
+  await clicked('.tree details details summary');
+  assert(await page("document.querySelector('.gochip').offsetHeight>=44"));
+  await shot('knowledge-tree.png');
+  await clicked('.tree details details .gochip');
+  await until(()=>page("location.hash.startsWith('#/sec/') && !!document.querySelector('.practice-entry')"),'chapter practice');
   await resize(390,844);
-  await go('#/paper/math1-2026','.practice-entry');
+  await go('#/paper/math1-2026','[data-act=toggle-all-sol]');
   assert.equal(await page('document.querySelectorAll(".qcard").length'),22);
+  await act('toggle-all-sol');
+  assert(!await exists('.qcard .sol.hidden'));
+  assert(await page("Array.from(document.querySelectorAll('[data-act=toggle-sol]')).every(b=>b.textContent==='收起解析')"));
+  await act('toggle-all-sol');
+  assert(!await exists('.qcard .sol:not(.hidden)'));
   assert(!await exists('.qcard .src'));
+  await until(()=>page('Array.from(document.images).every(img=>img.complete && img.naturalWidth>0)'), 'original images loaded');
+  await shot('pdf-paper.png');
+  await clicked('#qc-0 .pdf-fragment');
+  assert(await exists('.pdf-view img'));
+  await clicked('.pdf-view [aria-label=放大]');
+  await shot('pdf-zoom.png');
+  assert.equal(await page('window.__back()'),'up');
+  assert(!await exists('.pdf-view'));
   await act('studio-start');
   await until(()=>exists('.study-question'), 'first practice question');
   assert.equal(await page('document.querySelector(".study-section-head h2").textContent'), '第 1 题');
@@ -383,19 +406,58 @@ try {
   assert.equal(await page('StudyDB.attemptList().length'),attemptsBeforeDelete);
   console.log('PASS: list metrics and deletion, including archived-only reload and retained attempts.');
   await go('#/me','.setrow');
+  await resize(320,640);
   await act('sync-new');
+  await shot('sync-code.png');
+  assert(await page("document.querySelector('[data-qr=close]').getBoundingClientRect().bottom<=innerHeight"));
   await clicked('[data-qr=legacy]');
   const packed = await page(`(() => { let code = document.getElementById('syncta').value; return code.startsWith('KM1.') && code.length > 20; })()`);
   assert(packed); await act('sync-close');
+  // Use the actual images in reverse order to exercise decoding and merging.
+  await act('sync-new');
+  await page(`window.testQrImages = [];
+    for (;;) {
+      testQrImages.push(document.querySelector('#syncov canvas').toDataURL());
+      const next = document.querySelector('[data-qr=next]');
+      if (next.disabled) break;
+      next.click();
+    }
+    true`);
+  assert.equal(await page('window.__back()'), 'up');
+  assert(!await exists('#syncov'));
+  await act('sync-in');
+  await page(`(() => {
+    const files = new DataTransfer();
+    for (const data of window.testQrImages.reverse()) {
+      const bytes = Uint8Array.from(atob(data.split(',')[1]), c=>c.charCodeAt(0));
+      files.items.add(new File([bytes], 'code.png', {type:'image/png'}));
+    }
+    delete window.testQrImages;
+    const input = document.querySelector('.km-qr-file');
+    input.files = files.files;
+    input.dispatchEvent(new Event('change'));
+    return true;
+  })()`);
+  await until(()=>exists('[data-qr=merge]:enabled'),'verify generated QR images');
+  await clicked('[data-qr=merge]');
+  assert(!await exists('#syncov'));
+  assert(await page("document.body.innerText.includes('新增 0 题，更新 0 题，收藏 +0')"));
+  await act('sync-in');
+  await clicked('[data-qr=legacy]');
+  assert.equal(await page('window.__back()'), 'up');
+  assert(!await exists('#syncov'));
   await act('sync-in');
   await clicked('[data-qr=legacy]');
   await page(`(() => { const legacy={v:1,t:8,p:{'math2-2026#0':[-1,'A',42]},f:['math2-2026#0'],s:{theme:'light',fs:100}}; const z=pako.deflateRaw(new TextEncoder().encode(JSON.stringify(legacy))); document.getElementById('syncta').value='KM1.'+btoa(String.fromCharCode(...z)).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,''); return true; })()`);
   await act('sync-do');
+  await resize(390,844);
   assert.equal(await page('JSON.parse(localStorage.getItem("km.progress"))["math2-2026#0"].r'),-1);
   assert(await page('JSON.parse(localStorage.getItem("km.favs")).includes("math2-2026#0")'));
   await go('#/search','#q');
   await page(`(() => { const el=document.getElementById('q'); el.value='特征值'; el.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   await until(()=>exists('.qres'), 'search');
+  await until(()=>exists('.qres .snip img.pdf-fragment'), 'search results show original formulas');
+  await shot('search-results.png');
   await page(`(() => { const el=document.getElementById('q'); el.value='甲乙两人赛跑'; el.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   const raceResult = '.qres[data-go="#/q/math2-2017/5"]';
   await until(()=>exists(raceResult),'2017 math II search');
@@ -412,8 +474,10 @@ try {
   await noPageOverflow();
   await page(`(() => {
     const mock=window.kmMock={configured:false,model:'deepseek-flash', requests:[], stops:[], setups:0};
-    const state=()=>({kind:'state',configured:mock.configured,model:mock.model});
+    const state=()=>({kind:'state',configured:mock.configured,model:mock.model,provider:mock.provider});
     window.Native={
+      versionName(){return '2.5.5';},
+      checkUpdates(){mock.checked=true;},
       aiState(){return JSON.stringify(state());},
       aiConfigure(){mock.configured=true; mock.setups++; window.__deepSeekEvent(state());},
       aiStart(id,payload,effort){mock.requests.push({id,effort,messages:JSON.parse(payload)});return 'ok';},
@@ -421,12 +485,16 @@ try {
     };
     return true;
   })()`);
+  const files = await page("Array.from(document.querySelectorAll('script[id^=pb-]')).filter(s=>/math[12]-(2017|2024|2026)$/.test(s.id)).flatMap(s=>JSON.parse(pako.ungzip(Uint8Array.from(atob(s.textContent),c=>c.charCodeAt(0)),{to:'string'})).q.map(q=>q.h+q.x)).flatMap(s=>Array.from(s.matchAll(/bank\\/([a-z0-9-]+\\.png)/g),m=>m[1]))");
+  const images = {};
+  for (const name of files) images[name] = (await readFile(join(resolve(process.argv[2]),'..','bank',name))).toString('base64');
+  await page('window.testPng='+JSON.stringify(images)+';window.Native.pdfImage=name=>window.testPng[name];true');
   const aiCalls = () => page('window.kmMock.requests.length');
   const aiRequest = () => page('window.kmMock.requests.slice(-1)[0].messages');
   const lastEffort = () => page('window.kmMock.requests.slice(-1)[0].effort');
   const chosenEffort = () => page('document.querySelector(".ai-effort").value');
   const chooseEffort = (value) => page(`(() => {const e=document.querySelector('.ai-effort'); e.value=${JSON.stringify(value)}; e.dispatchEvent(new Event('change',{bubbles:true})); return true;})()`);
-  const ask = (text) => page(`(() => {const e=document.querySelector('.ai-input'); e.value=${JSON.stringify(text)}; e.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('.ai-composer').requestSubmit(); return true;})()`);
+  const ask = (text) => page(`(() => {const e=document.querySelector('.ai-input'); if(e.querySelector('.ai-citation')) e.append(${JSON.stringify(text)});else e.textContent=${JSON.stringify(text)}; e.dispatchEvent(new Event('input',{bubbles:true})); document.querySelector('.ai-composer').requestSubmit(); return true;})()`);
   const emit = (kind, text) => page(`window.__deepSeekEvent({kind:${JSON.stringify(kind)}, id:window.kmMock.requests.slice(-1)[0].id, text:${JSON.stringify(text)}}); true`);
   const aiGeometry = async (w,h) => {
     await resize(w,h);
@@ -435,12 +503,12 @@ try {
     await noPageOverflow();
   };
   await act('ai-open');
-  assert(await exists('#ai-workspace .ai-input:disabled'));
+  assert(await exists('#ai-workspace .ai-input[aria-disabled="true"]'));
   assert.equal(await aiCalls(),0);
   await aiGeometry(320,640); await delay(380);
   await shot('ai-setup.png');
   await act('ai-question');
-  assert(await page("document.querySelector('#ai-question .stem').textContent.includes('甲乙两人赛跑')"));
+  assert(await page("document.querySelector('#ai-question .stem img').src.includes('2017-math2-6-0.png')"));
   assert.equal(await page('window.__back()'),'up');
   assert(await exists('#ai-workspace #ai-question[hidden]'));
   await aiGeometry(390,844); await aiGeometry(1200,800); await aiGeometry(390,420);
@@ -457,14 +525,14 @@ try {
   await act('ai-open');
   assert(!await exists('#ai-workspace [data-act="ai-config"], .ai-model'));
   assert.equal(await aiCalls(),0,'opening configured chat must not start a request');
-  assert.equal(await page('document.querySelector(".ai-input").value'),'');
+  assert.equal(await page('document.querySelector(".ai-input").textContent'),'');
   assert(!await exists('[data-act="ai-first"], .ai-message'));
   assert(await exists('.ai-send:disabled'));
   await resize(390,844); await delay(380); await shot('ai-welcome.png');
   await act('ai-prompt');
-  assert(await page("document.querySelector('.ai-input').value.includes('第一步')"));
+  assert(await page("document.querySelector('.ai-input').textContent.includes('第一步')"));
   await act('ai-back'); await act('ai-open');
-  assert(await page("document.querySelector('.ai-input').value.includes('第一步')"));
+  assert(await page("document.querySelector('.ai-input').textContent.includes('第一步')"));
   assert.equal(await aiCalls(),0);
   await ask('   ');
   assert.equal(await aiCalls(),0,'blank question must not start a request');
@@ -472,13 +540,15 @@ try {
   await ask('这道题如何由面积判断追上时刻？');
   assert.equal(await aiCalls(),1);
   assert.equal(await lastEffort(),'low');
-  const firstContext = (await aiRequest())[1].content;
+  const firstParts = (await aiRequest())[1].content;
+  assert(firstParts[1].image_url.url.startsWith('data:image/png;base64,'));
+  const firstContext = firstParts[0].text;
   assert.equal(typeof firstContext,'string');
   assert(!/本地知识库片段|严格模式/.test(firstContext));
   assert(firstContext.endsWith('【学生提问】\n这道题如何由面积判断追上时刻？'));
-  assert(firstContext.includes('2017 年数学二 - 第 6 题') && firstContext.includes('甲乙两人赛跑'));
-  assert(firstContext.includes('【选项】') && /【参考答案】\nB/.test(firstContext) && firstContext.includes('【题库参考解析】'));
-  assert(firstContext.includes('题库没有这张题干配图') && !firstContext.includes('<span'));
+  assert(firstContext.includes('2017 年数学二 - 第 6 题') && firstContext.includes('甲、乙两人赛跑'));
+  assert(firstContext.includes('C. t0 = 25') && /【参考答案】\nC/.test(firstContext) && firstContext.includes('【题库参考解析】'));
+  assert(!firstContext.includes('题库没有这张题干配图') && !firstContext.includes('<span'));
   assert(await exists('#ai-workspace .ai-stop:not([hidden])'));
   assert(await exists('.ai-wait-dots'));
   await emit('reasoning','不应显示的模型思考内容');
@@ -494,7 +564,7 @@ try {
   await emit('delta','### 思路\n先用**相对速度**。');
   await until(async()=>!await exists('.ai-wait-dots'),'stream started');
   assert(await page('document.querySelector(".ai-status").textContent.includes("生成")'));
-  assert(await page('document.querySelector(".ai-assistant").textContent.includes("相对速度")'));
+  await until(()=>page('document.querySelector(".ai-assistant").textContent.includes("相对速度")'),'streamed words');
   assert.equal(await page('window.__back()'),'up');
   assert(!await exists('#ai-workspace'));
   assert.equal(await page('document.querySelector(".study-source").textContent'),'2017 年数学二 - 第 6 题');
@@ -541,9 +611,9 @@ try {
   await chooseEffort('none');
   await ask('请解释偏导这一步。');
   assert.equal(await lastEffort(),'none');
-  const mathContext = (await aiRequest())[1].content;
+  const mathContext = (await aiRequest())[1].content[0].text;
   assert(typeof mathContext === 'string' && mathContext.includes('2026 年数学一 - 第 1 题'));
-  assert(/\\frac\{∂z\}\{∂x\}/.test(mathContext), 'derivative fraction must retain numerator and denominator');
+  assert((await aiRequest())[1].content[1].image_url.url.endsWith(images['2026-math1-1-0.png']));
   assert(!mathContext.includes('为什么要用相对速度？'));
   await emit('done',''); await act('ai-back');
   await go('#/paper/math1-2024','#qc-4 [data-act=ai-open]');
@@ -559,7 +629,7 @@ try {
   await clicked('#qc-11[data-pid="math1-2026"] [data-act=ai-open]');
   await ask('说明极限怎么算。');
   const limitContext = (await aiRequest())[1].content;
-  assert(limitContext.includes('【参考答案】\n$\\frac{1}{2}$') && !limitContext.includes('【参考答案】\n21'));
+  assert(limitContext.some(item=>item.image_url?.url.endsWith(images['2026-math1-answers-2-0.png'])));
   await emit('delta',String.raw`**行内公式 \(\sin x\)**
 ---
 > 由
@@ -575,10 +645,145 @@ try {
   await shot('ai-answer-dark.png');
   await page("document.documentElement.dataset.theme='light';true");
   assert.equal(await page(`document.querySelector('.ai-assistant blockquote annotation').textContent.trim()`),'x > 1');
+  assert(!await exists('.ai-author'));
+  const tapLast = selector => page(`Array.from(document.querySelectorAll(${JSON.stringify(selector)})).pop().click();true`);
+  const quoteAnswer = async () => {
+    await tapLast('.ai-assistant .ai-actions [aria-label="选择文本"]');
+    await tapLast('.ai-pick-bar button:nth-child(2)');
+    await tapLast('.ai-pick-bar button:last-child');
+    assert(await exists('.ai-branch[aria-pressed=true]'));
+  };
+  const touch = (type,x,y)=>call('Input.dispatchTouchEvent',{type,touchPoints:type==='touchEnd'?[]:[{x,y}]});
+  await call('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+  await touch('touchStart',64,205); await delay(600); await touch('touchEnd');
+  await delay(150);
+  assert(await exists('.ai-menu [aria-label="重新生成"]'));
+  await tapLast('.ai-menu [aria-label="选择文本"]');
+  await tapLast('.ai-pick-bar button:nth-child(2)');
+  assert(await exists('.ai-marks i'));
+  assert(await page('window.getSelection().isCollapsed'));
+  await delay(250); await shot('inline-select.png');
+  await tapLast('.ai-pick-bar button:last-child');
+  assert(await exists('.ai-input .katex'));
+  await ask('解释这一步');
+  assert((await aiRequest()).at(-1).content.includes('【引用片段】'));
+  await emit('delta','第一步。第二步。'); await emit('done','');
+  await quoteAnswer();
+  await ask('为什么？'); await emit('delta','内层回答'); await emit('done','');
+  await tapLast('.ai-regen'); await emit('error','断开');
+  assert(await page("document.querySelector('.ai-assistant:last-child').textContent.includes('内层回答')"));
+  await tapLast('.ai-assistant:last-child .ai-actions .ai-fold');
+  await tapLast('.ai-assistant:not([hidden]) .ai-actions .ai-fold');
+  const summaries = () => page("document.querySelectorAll('.ai-summary:not([hidden])').length");
+  assert(await exists('.ai-summary:not([hidden]) .ai-quoted .katex'));
+  await delay(250); await shot('folded-quote.png');
+  assert.equal(await summaries(),1);
+  await tapLast('.ai-summary:not([hidden])');
+  assert.equal(await summaries(),1);
+  await tapLast('.ai-summary:not([hidden])');
+  assert.equal(await summaries(),0);
+  await quoteAnswer(); await tapLast('.ai-branch');
+  await ask('继续讲');
+  const mainRequest=await aiRequest();
+  assert(mainRequest.at(-1).content.includes('内层回答'));
+  assert(!mainRequest.slice(0,-1).some(m=>m.content.includes('内层回答')), 'branch leaked into main history');
+  await emit('delta','新的回答'); await emit('done','');
+  assert(!await page("document.querySelector('.ai-assistant:last-child').textContent.includes('折叠分支')"));
+  await tapLast('.ai-branch');
+  await ask('独立分支'); await emit('delta','第一句。第二句。'); await emit('done','');
+  assert(await exists('.ai-assistant:last-child .ai-fold'));
+  await tapLast('.ai-assistant:last-child .ai-actions [aria-label="选择文本"]');
+  await delay(350);
+  await page("(()=>{const e=document.querySelector('.ai-assistant:last-child .ai-message-body'),r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('click',{clientX:r.left+6,clientY:r.top+10}));return true})()");
+  const handle = await page("(()=>{const r=document.querySelector('.ai-handle:not(.ai-start)').getBoundingClientRect();return [r.left+20,r.top+20]})()");
+  await touch('touchStart',...handle);
+  await touch('touchMove',handle[0]+36,handle[1]-5);
+  await touch('touchEnd'); await delay(100);
+  await tapLast('.ai-pick-bar button:last-child');
+  assert(await page("document.querySelector('.ai-input .ai-citation-label').textContent.startsWith('第一句。第')"));
+  await tapLast('.ai-input .ai-citation');
+  await tapLast('.ai-citation-panel button:first-child');
+  await tapLast('.ai-assistant:last-child .ai-actions [aria-label="选择文本"]');
+  await page("(()=>{const e=document.querySelector('.ai-assistant:last-child .ai-message-body'),r=e.getBoundingClientRect();e.dispatchEvent(new MouseEvent('click',{clientX:r.left+6,clientY:r.top+10}));return true})()");
+  await call('Emulation.setTouchEmulationEnabled',{enabled:false});
+  await tapLast('.ai-pick-bar button:last-child');
+  assert.equal(await page("document.querySelector('.ai-input .ai-citation-label').textContent"),'第一句。');
+  const insertWords = t=>call('Input.insertText',{text:t});
+  await insertWords('这句怎么理解？');
+  await quoteAnswer();
+  await insertWords('两步有什么关系？');
+  await delay(350); await shot('inline-chips.png');
+  await act('ai-back'); await clicked('#qc-11[data-pid="math1-2026"] [data-act=ai-open]');
+  assert.equal(await page("document.querySelectorAll('.ai-input .ai-citation').length"),2);
+  await page("document.querySelector('.ai-composer').requestSubmit();true");
+  const combined=(await aiRequest()).at(-1).content;
+  assert.match(combined,/第一句。[^]*这句怎么理解？[^]*第一句。第二句。[^]*两步有什么关系？/);
+  await emit('delta','两步有关。'); await emit('done','');
+  await tapLast('.ai-assistant:last-child .ai-fold');
+  assert.equal(await page("document.querySelectorAll('.ai-summary:not([hidden]) .ai-quoted').length"),2);
+  await page("document.querySelector('.ai-reply').click();true");
+  assert(await exists('.ai-target:not([hidden])'));
+  await ask('回到第一条');
+  const earlier=await aiRequest();
+  assert.equal(earlier.length,4);
+  assert(!JSON.stringify(earlier).includes('新的回答'));
+  await emit('delta','独立回答'); await emit('done','');
+  const branchOrder=await page("Array.from(document.querySelectorAll('.ai-user'),e=>e.textContent)");
+  assert(branchOrder.indexOf('回到第一条')>0 && branchOrder.indexOf('回到第一条')<branchOrder.findIndex(t=>t.endsWith('继续讲')));
+  await ask('回到主线');
+  const mainAgain=await aiRequest();
+  assert(!JSON.stringify(mainAgain).includes('独立回答'));
+  assert(!JSON.stringify(mainAgain).includes('两步有关'));
+  assert(JSON.stringify(mainAgain).includes('新的回答'));
+  await emit('delta','主线回答'); await emit('done','');
+  await quoteAnswer();
+  await tapLast('.ai-target');
+  await tapLast('.ai-assistant:last-child [aria-label="选择文本"]');
+  await tapLast('.ai-pick-bar button:last-child');
+  assert(await exists('.ai-branch[aria-pressed=false]'), 'extra quote must respect manual opt-out');
+  assert.equal(await page("document.querySelectorAll('.ai-input .ai-citation').length"),2);
+  await ask('合并到主线');
+  await emit('delta','补充回答'); await emit('done','');
+  await page("document.querySelector('.ai-fold').click();true");
+  assert(await page("Array.from(document.querySelectorAll('.ai-assistant:not([hidden])'),e=>e.textContent).some(t=>t.includes('独立回答'))"), 'fold hid a sibling');
+  assert(!await page("Array.from(document.querySelectorAll('.ai-assistant:not([hidden])'),e=>e.textContent).some(t=>t.includes('内层回答'))"), 'fold left descendant visible');
   await act('ai-back');
   await go('#/me','.ai-settings-card');
   assert(await page('document.querySelector("[data-ai-setting-state]").textContent.includes("Flash")'));
   assert.equal(await page(`JSON.parse(localStorage.getItem('km.ai.effort'))`),'none');
+  for (const [provider,model] of [['自定义','other/model'],['自定义','deepseek-flash']]) {
+    await page(`Object.assign(window.kmMock,{provider:${JSON.stringify(provider)},model:${JSON.stringify(model)}}); true`);
+    await go('#/paper/math1-2024','#qc-4[data-pid="math1-2024"]');
+    await clicked('#qc-4 [data-act=ai-open]');
+    assert(await page("getComputedStyle(document.querySelector('.ai-effort-label')).display==='none'"));
+    await ask('说明图中条件。');
+    const messages = await aiRequest();
+    assert.equal(typeof messages[1].content,'string');
+    assert(!messages[0].content.includes('DeepSeek'));
+    await emit('delta','请补充图中条件。'); await emit('done',''); await act('ai-back');
+    await go('#/me','.ai-settings-card');
+    assert((await page("document.querySelector('[data-ai-setting-state]').textContent")).includes(provider));
+  }
+  const previousTheme=await page("document.documentElement.dataset.theme");
+  for(const [w,theme] of [[385,'light'],[320,'dark'],[800,'light']]){
+    await resize(w,769);
+    await act('sets-theme', '[data-v="'+theme+'"]');
+    await delay(220);
+    const rowStyles=await page(`Array.from(document.querySelectorAll('button.settings-link'),row=>{
+      const s=getComputedStyle(row);
+      return [s.appearance,s.borderTopWidth,s.borderRightWidth,s.borderLeftWidth,row.scrollWidth<=row.clientWidth];
+    })`);
+    assert.equal(rowStyles.length,3);
+    assert(await page("getComputedStyle(document.querySelector('[data-act=clear-progress]')).color!==getComputedStyle(document.querySelector('[data-act=check-updates]')).color"));
+    for(const style of rowStyles) assert.deepEqual(style,['none','0px','0px','0px',true]);
+    await noPageOverflow();
+    const top=await page("document.querySelector('.settings-group').getBoundingClientRect().top+scrollY-64");
+    await shot('settings-'+w+'.png',top);
+  }
+  await act('check-updates');
+  assert(await page("window.kmMock.checked"));
+  await act('sets-theme', '[data-v="'+previousTheme+'"]');
+  await resize(390,844);
   const aliases = await page(`JSON.parse(document.getElementById('KM_RANDOM_ALIASES').textContent)`);
   const keyOf = id => aliases[id] || id;
   assert.equal(keyOf('math1-2016#1'),keyOf('math2-2016#1'));
@@ -592,19 +797,19 @@ try {
   })()`);
   assert.deepEqual(drawTest,[['math1-2016','math3-2016'],['math2-2016','math3-2016']]);
   function assertUniqueRound(ids) { assert.equal(ids.length,10); assert.equal(new Set(ids.map(keyOf)).size,10); }
-  const chapter = ['高等数学','一元积分学'].map(encodeURIComponent).join('/');
-  const legacyChapter = ['高等数学','一元函数积分学'].map(encodeURIComponent).join('/');
+  const chapter = ['高等数学','一元函数积分学'].map(encodeURIComponent).join('/');
+  const legacyChapter = ['高等数学','一元积分学'].map(encodeURIComponent).join('/');
   const bank = await page(`JSON.parse(document.getElementById('META').textContent)`);
   const chapters = Object.values(bank.tagTree).flatMap(s=>Object.values(s));
-  assert.equal(chapters.length,13);
-  assert.equal(chapters.flatMap(Object.keys).length,79);
-  assert.equal(chapters.flatMap(Object.values).reduce((a,b)=>a+b,0),2679);
+  assert.equal(chapters.length,16);
+  assert.equal(chapters.flatMap(Object.keys).length,33);
+  assert.equal(chapters.flatMap(Object.values).reduce((a,b)=>a+b,0),3135);
   await go('#/sec/'+chapter,'.more-cards');
   assert.equal(await page('document.querySelectorAll(".qcard").length'),24);
   await act('more-cards');
   assert.equal(await page('document.querySelectorAll(".qcard").length'),48);
   await go('#/search','#q');
-  await page(`(() => {const q=document.querySelector('#q'); q.value='一元积分学'; q.dispatchEvent(new Event('input',{bubbles:true})); })()`);
+  await page(`(() => {const q=document.querySelector('#q'); q.value='一元函数积分学'; q.dispatchEvent(new Event('input',{bubbles:true})); })()`);
   await until(()=>exists('.qres'),'search SQLite chapter');
   await act('studio-start');
   await until(()=>exists('.study-question'),'start from search');
@@ -613,7 +818,7 @@ try {
   await go('#/random-sec/'+legacyChapter,'.practice-entry');
   assert.equal(await page('location.hash'),'#/random-sec/'+chapter);
   console.log('PASS: SQLite classification counts, chapter search and legacy category links.');
-  for (const hash of ['#/random-all','#/random-sec/'+chapter,'#/random-tag/'+chapter+'/'+encodeURIComponent('不定积分的计算'),'#/random/math2-2017']) {
+  for (const hash of ['#/random-all','#/random-sec/'+chapter,'#/random-tag/'+chapter+'/'+encodeURIComponent('积分计算'),'#/random/math2-2017']) {
     await go('#/','.dash-hero');
     await go(hash,'.practice-entry');
     assertUniqueRound(await page(`[...document.querySelectorAll('.qcard')].map(e=>e.dataset.pid+'#'+e.dataset.qi)`));
@@ -648,6 +853,11 @@ try {
   await chooseExport('#km-export-cat','');
   await act('export-add-filter');
   assert.equal(await page(`document.querySelector('#km-export-count').textContent`),'2 题');
+  await act('export-position','[data-i="0"]');
+  await page("document.querySelector('.export-row-buttons input').value='2';true");
+  await act('export-place');
+  assert(await page("document.querySelector('.export-ordered b').textContent.includes('2026 年数学二')"));
+  await act('export-move','[data-i="1"][data-delta="-1"]');
   await act('export-move','[data-i="1"][data-delta="-1"]');
   const order=await page(`Array.from(document.querySelectorAll('.export-ordered b'),e=>e.textContent)`);
   assert(order[0].includes('2026 年数学二'));
@@ -678,6 +888,9 @@ try {
   await writeFile(printable,inline.data);
   await act('export-history');
   assert(await exists('.export-record'));
+  await act('export-forget','[data-i="0"]');
+  assert(await exists('.export-record [data-act="export-confirm"]'));
+  await act('export-cancel');
   await act('export-restore','[data-i="0"]');
   assert.deepEqual(await page(`Array.from(document.querySelectorAll('.export-ordered b'),e=>e.textContent)`),order);
   await act('export-close');
@@ -686,8 +899,8 @@ try {
   await act('export-close');
   await load(pathToFileURL(printable).href,'.sheet');
   await page('document.fonts.ready.then(()=>true)');
-  const optAlign = await page("getComputedStyle(document.querySelector('.pblk.opt')).alignItems");
-  assert.equal(optAlign,'baseline', 'option labels are not baseline aligned');
+  assert(await page("document.images.length>=2 && Array.from(document.images).every(i=>i.naturalWidth>0)"));
+  assert(JSON.parse(questions.data).media.length>=2);
   const pageMargins = await page(`Array.from(document.styleSheets).flatMap(s=>Array.from(s.cssRules)).find(r=>r.type===CSSRule.PAGE_RULE).style.margin`);
   assert.equal(pageMargins,'10mm 15mm 8mm');
   const sheetCount = await page("document.querySelectorAll('.sheet').length");
@@ -707,8 +920,25 @@ try {
   await load(source,'.dash-hero');
   await go('#/paper/math3-2026','.practice-entry');
   const directBefore = await page('StudyDB.attemptsFor("math3-2026#0").length');
+  await page(`window.testWrites = []; window.realWrite = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(key, value) {
+      testWrites.push(key);
+      return realWrite.call(this, key, value);
+    }; true`);
+  await act('fav');
+  await act('fav');
+  assert.deepEqual(await page('testWrites.splice(0)'), ['km.favs','km.favs']);
   await clicked('.qcard .opt');
   await clicked('.qcard .opt');
+  assert(!await page("testWrites.includes('km.sets') || testWrites.includes('km.favs')"));
+  await page('Storage.prototype.setItem = realWrite; delete window.realWrite; delete window.testWrites; true');
+  const cardState = () => page(`[...document.querySelectorAll('#qc-0 .opt, #qc-0 .res, #qc-0 .sol')]
+    .map(el => [el.className, el.matches('.res') ? el.textContent : ''])`);
+  const marked = await cardState();
+  assert(await exists('#qc-0 .opt.correct'));
+  await go('#/papers', '.entry');
+  await go('#/paper/math3-2026','#qc-0');
+  assert.deepEqual(await cardState(), marked);
   assert.equal(await page('StudyDB.attemptsFor("math3-2026#0").length'),directBefore+1);
   await go('#/mix','.mix-page');
   await act('studio-mix','[data-v="math2"]');
@@ -748,6 +978,20 @@ try {
   await until(()=>exists('.dash-hero'),'migration idempotent reload');
   assert.equal(await page('StudyDB.stats().legacy'),3,'legacy migration duplicated');
   console.log('PASS: selective notebook order, split Word and inline PDF, history restore, and printable A4 output.');
+  await call("Page.addScriptToEvaluateOnNewDocument",{source:"localStorage.setItem('km.study',JSON.stringify({title:'跨版本题单',items:[{pid:'old-1987-1',qi:1},{pid:'math2-2017',qi:5}],pos:0,results:{'old-1987-1#1':{r:1},'math2-2017#5':{r:1,k:'B'}}}));true"});
+  await page('window.testPng=true;location.reload();true');
+  await until(()=>page("document.readyState==='complete' && !window.testPng && !!document.querySelector('.dash-hero')"),'mixed reload');
+  await go('#/study-lists','.study-shelf-status');
+  assert(await page("document.body.innerText.includes('无法匹配新卷')"));
+  await act('study-resume');
+  await until(()=>exists('.study-question'),'mixed legacy paper');
+  assert(await page("document.querySelector('.study-question img').src.includes('2017-math2-6-0.png')"));
+  assert(await page("document.querySelector('.study-review').textContent.includes('旧版答对')"));
+  assert(!await exists('.study-question .wrong'));
+  await go('#/paper/mathmba-1995','.qcard[data-pid="mathmba-1995"]');
+  await go('#/paper/math1-1987','.qcard[data-pid="math1-1987"]');
+  await until(()=>page('Array.from(document.images).every(img=>img.complete && img.naturalWidth>0)'), 'early PDF images');
+  await noPageOverflow();
   assert.equal(crashes.length,0,crashes.join('\n'));
   assert.deepEqual(remoteRequests,[]);
   console.log('PASS: original study flows; mocked DeepSeek setup, manual-only send, all four thinking levels, full-screen toggle, context and images, streaming, follow-ups, stop/retry, and safe formula rendering.');

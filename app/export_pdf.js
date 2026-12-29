@@ -154,13 +154,13 @@
   function kmExportPdfFlow(title, rows, part) {
     var html = '<div class="flow" data-title="' + esc(title) + '">';
     rows.forEach(function (it, i) {
-      var q = it.q, answer = kmPdfPunct(kmPdfCleanAnswer(kmExportHTML(q.x)));
+      var q = it.q, answer = q.pdf ? kmPdfPunct(kmExportHTML(q.x.replace(/参考答案：([A-D])/, '$1'))) : kmPdfPunct(kmPdfCleanAnswer(kmExportHTML(q.x)));
       html += '<div class="qhead" data-q="' + i + '">' + (i + 1) + '. ' + esc(it.label) + '</div>';
       if (part !== 'answers') {
         kmPdfBlocks(kmPdfPunct(kmExportHTML(q.h, '未收录题干'))).forEach(function (b) {
           html += '<div class="' + b.className + ' stem" data-q="' + i + '">' + b.innerHTML + '</div>';
         });
-        (q.o || []).forEach(function (o) {
+        (q.pdf ? [] : q.o || []).forEach(function (o) {
           html += '<div class="pblk opt" data-q="' + i + '"><b class="opt-key">' + esc(o.k) + '.</b><div class="opt-body">' + kmPdfPunct(kmExportHTML(o.h)) + '</div></div>';
         });
       }

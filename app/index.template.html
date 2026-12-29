@@ -2,8 +2,8 @@
 <html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1">
-<meta name="theme-color" content="#f4f5f7">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#f5f5f8">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -13,11 +13,33 @@
 <style>/*__APP_CSS__*/</style>
 </head>
 <body>
-<div id="app"><div class="boot">正在加载真题…</div></div>
+<script>
+try {
+  var initialTheme = (JSON.parse(localStorage.getItem('km.sets')) || {}).theme;
+  if (initialTheme === 'dark' || (initialTheme !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches))
+    document.documentElement.dataset.theme = 'dark';
+} catch (ignored) {}
+</script>
+<div id="app">
+  <div class="top boot"><h1>考研数学练习台</h1></div>
+  <main class="main dashboard boot" aria-busy="true" aria-label="正在加载">
+    <section class="dash-hero"><i></i><i></i></section>
+    <section class="day-plan"><header><i></i></header><a><i></i></a><span class="meter"></span></section>
+    <div class="dash-columns">
+      <section class="dash-panel"><h3>专项练习</h3><div class="dash-link"></div><div class="dash-link"></div><div class="dash-link"></div></section>
+      <section class="dash-panel"><h3>复习与续练</h3><div class="dash-link"></div><div class="dash-link"></div><div class="dash-link"></div></section>
+    </div>
+  </main>
+  <nav class="nav boot" aria-hidden="true"></nav>
+</div>
+<script>if(location.hash && location.hash!=='#/') document.getElementById('app').replaceChildren();</script>
 <script type="application/json" id="META">/*__META__*/</script>
 <script type="text/plain" id="IDX">/*__IDX__*/</script>
+<script type="application/json" id="KM_RANDOM_ALIASES">/*__ALIASES__*/</script>
 <!--__BLOBS__-->
 <script>/*__PAKO__*/</script>
+<script>/*__KATEX_JS__*/</script>
+<script>/*__QR_JS__*/</script>
 <script>/*__APP_JS__*/</script>
 </body>
 </html>

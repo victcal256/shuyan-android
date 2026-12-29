@@ -176,6 +176,21 @@ public class MainActivity extends Activity {
     /** 页面主题变化（含跟随系统切换）时由 JS 调回来，同步状态栏/导航栏颜色。 */
     private class Bridge {
         @JavascriptInterface
+        public String pdfImage(String filename) {
+            if (filename == null || filename.length() > 64 ||
+                    !filename.matches("[0-9]{4}-math(?:[1-5]|mba)(?:-answers)?-[0-9]+-[0-9]+\\.png")) return "";
+            try (java.io.InputStream in = getAssets().open("bank/" + filename)) {
+                java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = in.read(buffer)) != -1) data.write(buffer, 0, count);
+                return android.util.Base64.encodeToString(data.toByteArray(), android.util.Base64.NO_WRAP);
+            } catch (java.io.IOException e) {
+                return "";
+            }
+        }
+
+        @JavascriptInterface
         public String versionName() {
             try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
             catch (android.content.pm.PackageManager.NameNotFoundException e) { return ""; }

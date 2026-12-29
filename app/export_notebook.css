@@ -12,3 +12,6 @@ body.km-export-open{overflow:hidden}body.km-export-open #app{visibility:hidden}
 .export-footer{flex-wrap:wrap;border-top-width:1px;padding-bottom:calc(8px + env(safe-area-inset-bottom));row-gap:5px}.export-footer label{font-size:11px;color:var(--muted)}.export-footer select{width:auto;max-width:45vw;font-size:12px;min-height:36px}.export-footer p{font-size:11px;width:100%;margin:0}.export-footer .export-shortcut{align-self:end}
 .export-record{border:1px solid var(--line);background:var(--card);border-radius:12px;margin-bottom:7px;padding:10px 13px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}.export-record .export-shortcut{margin:0}
 @media(min-width:740px){.export-grid{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);align-content:stretch;overflow:hidden}.export-pane{overflow:auto;min-height:0;padding:14px}.export-ordered{flex-wrap:nowrap}.export-footer p{width:auto}.export-footer{column-gap:15px}.export-row{gap:10px}}
+
+.export-row-buttons input[type=number]{width:5em;min-height:40px;padding:4px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:var(--text);font:inherit}
+.export-record [data-act=export-confirm]{color:var(--bad)}

@@ -11,4 +11,4 @@ with zipfile.ZipFile(tmp, 'a', zipfile.ZIP_DEFLATED) as z:
 shutil.move(tmp, apk)
 with zipfile.ZipFile(apk) as z:
     n = z.namelist()
-print('entries:', len(n), '| has dex:', 'classes.dex' in n, '| assets:', [x for x in n if x.startswith('assets/')])
+print('entries:', len(n), '| has dex:', 'classes.dex' in n, '| assets:', sum(x.startswith('assets/') for x in n))

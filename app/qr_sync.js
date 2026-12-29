@@ -107,10 +107,8 @@ var kmQrSync = (function (win) {
   function close(restoreFocus) {
     if (!active) return false;
     var s = active;
-    // Detached dialogs can occur if existing Android Back handling removed #syncov.
     var wasOpen = !!s.ov.parentNode;
     active = null;
-    if (s.observer) s.observer.disconnect();
     if (s.request) useBridge('cancel', s.request);
     s.chunks = null;
     if (wasOpen) s.ov.parentNode.removeChild(s.ov);
@@ -120,7 +118,7 @@ var kmQrSync = (function (win) {
   function makeDialog(doc, title, body, ops, importing) {
     close(false);
     var ov = doc.createElement('div');
-    var state = { ov: ov, ops: ops, focus: doc.activeElement, importing: importing, request: '', busy: false };
+    var state = { ov: ov, ops: ops, focus: doc.activeElement, request: '', busy: false };
     ov.id = 'syncov'; ov.className = 'ov km-qr-overlay';
     ov.innerHTML = '<section class="ovbox km-qr-box" role="dialog" aria-modal="true" aria-labelledby="km-qr-title">' +
       '<h3 id="km-qr-title" tabindex="-1">' + title + '</h3>' + body +
@@ -146,12 +144,6 @@ var kmQrSync = (function (win) {
     });
     active = state;
     doc.body.appendChild(ov);
-    if (win.MutationObserver) {
-      state.observer = new win.MutationObserver(function () {
-        if (active === state && !ov.parentNode) close(false);
-      });
-      state.observer.observe(doc.body, { childList: true });
-    }
     state.el('h3').focus();
     return state;
   }
@@ -175,13 +167,14 @@ var kmQrSync = (function (win) {
       return;
     }
     var s = makeDialog(doc, '同步二维码',
-      '<p>在接收设备打开「扫码导入」，拍下每张二维码，或导入每张的截图。多张可以乱序导入。</p>' +
+      '<p>在另一台设备上点「扫码导入」，拍照或选取截图。</p>' +
       '<div class="km-qr-stage"><canvas role="img" aria-label="同步二维码"></canvas></div>' +
       '<div class="km-qr-pager"><button type="button" class="btn" data-qr="prev">上一张</button>' +
       '<span class="km-qr-page" aria-live="polite"></span>' +
       '<button type="button" class="btn" data-qr="next">下一张</button></div>' +
-      '<p class="km-qr-note">二维码含做题和收藏记录，仅分享给可信的人。</p>', ops, false);
+      '<p class="km-qr-note">含作答和收藏记录，请勿公开。</p>', ops, false);
     var page = 0, canvas = s.el('canvas');
+    s.el('.km-qr-pager').hidden = parts.length < 2;
     function show() {
       drawQr(canvas, parts[page]);
       s.el('.km-qr-page').textContent = '第 ' + (page + 1) + ' / ' + parts.length + ' 张';
@@ -200,28 +193,27 @@ var kmQrSync = (function (win) {
   function status(s, text) { s.el('.km-qr-status').textContent = text; }
   function renderImport(s) {
     var c = s.collector, pending = s.busy, missing = c.missing();
-    s.el('.km-qr-progress').textContent = !c.total ? '尚未收到分片' : '已收到 ' + c.count + ' / ' + c.total + ' 张';
+    s.el('.km-qr-progress').textContent = !c.total ? '还没添加二维码' : '已收到 ' + c.count + ' / ' + c.total + ' 张';
     s.el('.km-qr-missing').textContent = !missing.length ? '' : '还缺：' + missing.slice(0, 16).join('、') +
       (missing.length > 16 ? ' 等 ' + missing.length + ' 张' : '');
-    ['pick', 'capture'].forEach(function (k) { s.el('[data-qr="' + k + '"]').disabled = pending || !!s.code; });
-    s.el('[data-qr="merge"]').disabled = pending || !s.code;
-    s.el('[data-qr="reset"]').disabled = pending || (!c.count && !s.code);
+    ['pick', 'capture'].forEach(function (k) { s.el('[data-qr="' + k + '"]').disabled = pending || !!s.payload; });
+    s.el('[data-qr="merge"]').disabled = pending || !s.payload;
+    s.el('[data-qr="reset"]').disabled = pending || (!c.count && !s.payload);
     s.el('.km-qr-working').hidden = !pending;
   }
   function acceptText(s, decoded) {
     if (!decoded) { status(s, '没识别到二维码。请让二维码占据画面中央，保持清晰并保留白边。'); return; }
-    if (s.code) return;
+    if (s.payload) return;
     var result = s.collector.add(decoded);
     if (result.kind === 'invalid') status(s, '这张不是可用的学习版同步二维码。旧文本码请走下方入口。');
-    if (result.kind === 'foreign') status(s, '这张来自另一组，未计入。要切换组，请先清除已收分片。');
+    if (result.kind === 'foreign') status(s, '这张来自另一组，未计入。要切换组，请先清空已选。');
     if (result.kind === 'conflict') status(s, '分片数据有冲突，未计入。请用发送端的同一组二维码。');
     if (result.kind === 'checksum') status(s, '分片已收齐，但完整性校验失败。请清除后重新导入同一组。');
     if (result.kind === 'duplicate') status(s, '第 ' + result.index + ' 张已收过，未重复计入。');
     if (result.kind === 'accepted') status(s, '已识别第 ' + result.index + ' 张。');
     if (result.kind === 'complete') {
       try {
-        verifyPayload(result.code, s.ops.codec);
-        s.code = result.code;
+        s.payload = verifyPayload(result.code, s.ops.codec);
         status(s, '已收齐并校验，请确认合并。');
       } catch (e) { status(s, '数据格式不兼容，未合并。请重新生成二维码。'); }
     }
@@ -263,9 +255,9 @@ var kmQrSync = (function (win) {
     s.busy = true; renderImport(s);
     function next() {
       if (!connected(s)) return;
-      if (s.code || index >= count) {
+      if (s.payload || index >= count) {
         s.busy = false;
-        if (!s.code && files.length > count) status(s, '本次只读取了前 ' + count + ' 张，请继续选取其他图片。');
+        if (!s.payload && files.length > count) status(s, '本次只读取了前 ' + count + ' 张，请继续选取其他图片。');
         renderImport(s); return;
       }
       var file = files[index++], url;
@@ -284,7 +276,7 @@ var kmQrSync = (function (win) {
   }
   function openImport(doc, ops) {
     var s = makeDialog(doc, '扫码导入',
-      '<p>可用系统相机逐张拍摄，也可从相册一次选择多张。每张照片只保留一个二维码；顺序不限。</p>' +
+      '<p>每张图保留一个二维码，可多选，顺序不限。</p>' +
       '<div class="km-qr-actions"><button type="button" class="btn" data-qr="capture">拍照识别</button>' +
       '<button type="button" class="btn" data-qr="pick">从相册选图</button></div>' +
       '<input type="file" class="km-qr-file" accept="image/*" multiple hidden>' +
@@ -292,8 +284,8 @@ var kmQrSync = (function (win) {
       '<div class="km-qr-summary"><div class="km-qr-progress"></div><p class="km-qr-missing"></p>' +
       '<p class="km-qr-working" hidden>正在读取图片…</p><p class="km-qr-status" role="status"></p></div>' +
       '<div class="km-qr-actions"><button type="button" class="btn" data-qr="merge" disabled>合并记录</button>' +
-      '<button type="button" class="btn small" data-qr="reset" disabled>清除已收分片</button></div>', ops, true);
-    s.collector = new Collector(); s.code = ''; renderImport(s);
+      '<button type="button" class="btn small" data-qr="reset" disabled>清空已选</button></div>', ops, true);
+    s.collector = new Collector(); s.payload = null; renderImport(s);
     ['.km-qr-file', '.km-qr-camera'].forEach(function (selector) {
       var input = s.el(selector);
       input.addEventListener('change', function () {
@@ -305,7 +297,7 @@ var kmQrSync = (function (win) {
     s.ov.addEventListener('click', function (event) {
       var k = event.target.getAttribute('data-qr');
       if (k === 'pick' || k === 'capture') {
-        if (s.busy || s.code) return;
+        if (s.busy || s.payload) return;
         s.request = 'q' + Date.now().toString(36) + '-' + (++serial).toString(36);
         s.busy = true; renderImport(s);
         if (!useBridge(k === 'pick' ? 'pickImages' : 'capturePhoto', s.request)) {
@@ -314,12 +306,12 @@ var kmQrSync = (function (win) {
         }
       }
       if (k === 'reset') {
-        s.collector.reset(); s.code = '';
+        s.collector.reset(); s.payload = null;
         status(s, '已清除，可开始导入另一组。'); renderImport(s);
       }
-      if (k === 'merge' && s.code && !s.busy) {
+      if (k === 'merge' && s.payload && !s.busy) {
         var r;
-        try { r = ops.apply(s.code); }
+        try { r = ops.apply(s.payload); }
         catch (e) { status(s, '未能合并记录。请返回后重试。'); return; }
         close(false);
         ops.refresh(r);
@@ -337,7 +329,7 @@ var kmQrSync = (function (win) {
     }
     function next() {
       if (!connected(s) || s.request !== id) return;
-      if (s.code) {
+      if (s.payload) {
         useBridge('cancel', id); s.request = ''; s.busy = false; renderImport(s);
       } else if (!useBridge('next', id)) {
         s.request = ''; s.busy = false; status(s, '无法继续读取图片，请重试。'); renderImport(s);
@@ -370,17 +362,5 @@ var kmQrSync = (function (win) {
 if (typeof module === 'object' && module.exports) {
   module.exports = kmQrSync;
 } else {
-  (function () {
-    'use strict';
-    var ops = {
-      pack: syncPack, apply: syncApply, legacy: openSync,
-      codec: { pako: window.pako, unb64u: unb64u, bytesToStr: bytesToStr },
-      refresh: function (r) {
-        route();
-        toast('合并完成：新增 ' + r.add + ' 题，更新 ' + r.upd + ' 题，收藏 +' + r.fav + '（共 ' + r.total + ' 题已做）');
-      }
-    };
-    openSync = function (isImport) { kmQrSync.open(isImport, ops); };
-    window.MathQrSync = { nativeEvent: kmQrSync.nativeEvent, close: kmQrSync.close, openSync: openSync };
-  })();
+  window.MathQrSync = { nativeEvent: kmQrSync.nativeEvent, close: kmQrSync.close, openSync: openSync };
 }
