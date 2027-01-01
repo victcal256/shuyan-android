@@ -31,8 +31,8 @@ final class NotebookDocx {
         try(ZipOutputStream out=new ZipOutputStream(new FileOutputStream(target))){
             for(int i=0;i<media.size();i++){
                 Image m=media.get(i);String name=m.name,type=m.type;
-                if(!name.matches("image[0-9]+\\.(png|jpg|jpeg|gif|webp)") || !names.add(name))throw new IOException("Invalid image name");
-                String ext=name.substring(name.lastIndexOf('.')+1);String mime="image/"+("jpg".equals(ext)?"jpeg":ext);
+                if(!name.matches("image[0-9]+\\.(png|jpg|jpeg|gif|webp|svg)") || !names.add(name))throw new IOException("Invalid image name");
+                String ext=name.substring(name.lastIndexOf('.')+1);String mime="svg".equals(ext)?"image/svg+xml":"image/"+("jpg".equals(ext)?"jpeg":ext);
                 if(!mime.equals(type))throw new IOException("Invalid image type");
                 if(extensions.add(ext)) types+="<Default Extension=\""+ext+"\" ContentType=\""+mime+"\"/>";
                 images.append("<Relationship Id=\"rIdImg").append(i+1).append("\" Type=\"").append(OFFICE_REL).append("image\" Target=\"media/").append(name).append("\"/>");

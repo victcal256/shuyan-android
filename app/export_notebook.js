@@ -25,13 +25,17 @@
     var seen = Object.create(null);
     return ids.map(function(id){if(seen[id]) return null; seen[id]=1; return kmExportItem(id);}).filter(Boolean);
   }
+  function kmPdfSolution(q) {
+    return (q.x || '').replace(/^<p class="correct-answer-text">参考答案：[A-D]<\/p>/, '');
+  }
   function kmExportHTML(h, label) {
     var n = document.createElement('template'); n.innerHTML = h || '';
     Array.prototype.forEach.call(n.content.querySelectorAll('script,iframe,link,style,object,embed,form,input,button,video,audio,foreignObject,meta,base,animate,set'),function(el){el.parentNode.removeChild(el);});
     Array.prototype.forEach.call(n.content.querySelectorAll('*'),function(el){
       Array.prototype.slice.call(el.attributes).forEach(function(a){
         var k=a.name.toLowerCase(), v=a.value;
-        if (k==='src' && el.localName==='img' && /^data:image\/(png|jpeg|gif|webp);base64,[A-Za-z0-9+/=]+$/.test(v)) return;
+        if (k==='src' && el.localName==='img' && /^data:image\/(png|jpeg|gif|webp|svg\+xml);base64,[A-Za-z0-9+/=]+$/.test(v)) return;
+        if (k==='data-cuts' && el.localName==='img' && /^\d+(,\d+)*$/.test(v)) return;
         if (/^(class|style|width|height|viewbox|d|xmlns|fill|stroke|stroke-width|preserveaspectratio|colspan|rowspan|aria-hidden)$/.test(k) && !/(?:url\s*\(|expression\s*\(|@import)/i.test(v)) return;
         el.removeAttribute(a.name);
       });
@@ -126,14 +130,14 @@
           var q = row.q;
           if (!q.pdf) return row;
           return Object.assign({},row,{q:Object.assign({},q,{
-            h:part==='answers' ? '' : inlinePdfImages(q.h),
-            x:part==='questions' ? '' : inlinePdfImages(q.x)
+            h:part==='answers' ? '' : inlinePdfImages(q.h,format),
+            x:part==='questions' ? '' : inlinePdfImages(q.x,format)
           })});
         });
         if (format==='word') {
           send(JSON.stringify(kmWordDocument(title,rows.map(function(row,i){return {label:(i+1)+'. '+row.label,q:row.q};}),part)));
         } else {
-          kmExportPaginate(kmExportPdfFlow(title,rows,part), send);
+          kmExportPaginate(kmExportPdfFlow(title,rows,part), send, fail);
         }
       } catch(err) { fail(err); }
     },35);

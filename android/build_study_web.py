@@ -90,8 +90,9 @@ def local_katex_css():
 
 # Modules share the app closure and run in this order before boot.
 MODULES = (
-    'study_db.js', 'study_stats_service.js', 'studio.js', 'ai_math.js',
-    'ai.js', 'export_docx.js', 'export_notebook.js', 'export_pdf.js', 'qr_sync.js',
+    'study_db.js', 'study_stats_service.js', 'study_stats_view.js', 'studio.js',
+    'ai_math.js', 'ai_thread.js', 'ai.js',
+    'export_docx.js', 'export_notebook.js', 'export_pdf.js', 'qr_sync.js', 'study_sync.js',
 )
 STYLES = ('app.css', 'studio.css', 'ai.css', 'export_notebook.css', 'qr_sync.css', 'polish.css')
 

@@ -79,14 +79,9 @@
     return r.session;
   }
   function clockFinish() {
-    var ms = Number(qClock.ms) || 0;
-    if (qClock.active && qClock.id) ms += Math.max(0, monoNow() - qClock.since);
-    ms = Math.max(0, Math.min(ms, 6 * 3600 * 1000));
-    if (qClock.id && study) {
-      if (!study.qTimes) study.qTimes = {};
-      study.qTimes[qClock.id] = ms;
-    }
-    qClock.id = null; qClock.since = 0; qClock.ms = 0; qClock.active = false;
+    clockPause();
+    var ms = qClock.ms;
+    qClock.id = null; qClock.ms = 0;
     return ms;
   }
   function clockSwitch(id) {
@@ -99,25 +94,19 @@
   }
   function clockPause() {
     if (!qClock.active || !qClock.id) return;
-    qClock.ms += Math.max(0, monoNow() - qClock.since);
+    qClock.ms = Math.min(qClock.ms + Math.max(0, monoNow() - qClock.since), 6 * 3600 * 1000);
     qClock.active = false; qClock.since = 0;
     if (study) {
       if (!study.qTimes) study.qTimes = {};
-      study.qTimes[qClock.id] = Math.min(qClock.ms, 6 * 3600 * 1000);
+      study.qTimes[qClock.id] = qClock.ms;
     }
   }
   function clockResume() {
     if (!qClock.id || qClock.active || document.visibilityState === 'hidden') return;
     qClock.active = true; qClock.since = monoNow();
   }
-  function clockSubmit() {
-    var ms = clockFinish();
-    if (study && study.qTimes && study.results) delete study.qTimes[studyId(study.items[study.pos])];
-    return ms;
-  }
   function endStudySession(status) {
-    if (!study || !study.sessionId) return;
-    StudyDB.endSession(study.sessionId, status || 'interrupted');
+    if (study && study.sessionId) StudyDB.endSession(study.sessionId, status);
   }
   var ICON = {
     back:'<path d="M20 12H4m7-7-7 7 7 7"/>',
@@ -152,10 +141,10 @@
   }
   // A render can also be a filter, a grade or a preference change.
   // Only animate the part that actually changed.
-  function animateScreen(hash, oldPosition, oldReview, oldTab, oldChart) {
+  function animateScreen(hash, oldPosition, oldReview, oldTab) {
     if (window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches) return;
     function enter(el, name) { if (el) el.classList.add(name); }
-    var tab = $('.nav .on'), chart = $('.stat-chart-switch [aria-pressed=true]');
+    var tab = $('.nav .on');
     if (tab && (!oldTab || tab.hash !== oldTab.hash)) enter(tab, 'tab-enter');
     if (hash !== lastHash) {
       enter($('#app > .main'), 'screen-enter');
@@ -170,8 +159,7 @@
         enter($('.study-question .correct .option-flag'), 'tab-enter');
       }
     }
-    if (chart && (!oldChart || oldChart.textContent !== chart.textContent || hash !== lastHash))
-      enter($('.stat-bars'), 'chart-enter');
+    if (hash !== lastHash) enter($('.stat-bars'), 'chart-enter');
   }
   function dashboardLink(icon, title, detail, hash) {
     return '<a class="dash-link" href="' + hash + '" data-go="' + hash + '"><span class="dash-icon">' + studioIcon(icon) + '</span><span class="dash-copy"><b>' +
@@ -238,11 +226,7 @@
       toast('无法保存题单，当前题单未切换。请检查本机存储空间。');
       return;
     }
-    if (study && study.sessionId) {
-      var previous = StudyDB.getSession(study.sessionId);
-      if (previous && (previous.status === 'active' || previous.status === 'paused'))
-        StudyDB.endSession(study.sessionId, 'interrupted');
-    }
+    endStudySession('interrupted');
     clockFinish();
     study = next; savedStudies = nextSaved;
     studyOpen = false; studyMap = false; studyFromShelf = fromShelf;
@@ -352,18 +336,22 @@
     if (!writeStudies(current ? null : study, remaining)) { toast('删除失败，请检查本机存储空间。'); return; }
     savedStudies = remaining;
     if (current) {
-      var session = list.sessionId && StudyDB.getSession(list.sessionId);
-      if (session && (session.status === 'active' || session.status === 'paused')) endStudySession('interrupted');
+      endStudySession('interrupted');
       clockFinish();
       study = null; studyOpen = false; studyMap = false; studyFromShelf = false;
     }
     refreshStudy(false);
     toast('题单已删除');
   }
+  var questionPool;
   function allItems() {
-    var items = [];
-    P.forEach(function (p) { for (var i = 0; i < p.n; i++) items.push({ pid: p.id, qi: i }); });
-    return items;
+    if (!questionPool) {
+      questionPool = [];
+      P.forEach(function (p) {
+        for (var i = 0; i < p.n; i++) questionPool.push({ pid: p.id, qi: i });
+      });
+    }
+    return questionPool;
   }
   function buildArm(label, act, cls) {
     return '<button class="btn ' + (cls || '') + '" data-act="' + act + '">' + label + '</button>';
@@ -382,11 +370,7 @@
       '<g transform="rotate(-32 97 78)" fill="none" stroke-width=".85" stroke="currentColor">' + lines + '</g></svg>';
   }
   function todayHTML() {
-    var today = new Date();
-    today.setHours(0, 0, 0, 0);
-    var tomorrow = new Date(today);
-    tomorrow.setDate(today.getDate() + 1);
-    var report = StudyStats.report({ from: today.getTime(), to: tomorrow.getTime(), bucket: 'day' }).kpis;
+    var report = StudyDB.today();
     var done = report.total, goal = sets.goal;
     return '<section class="day-plan"><header><b>今日练习</b><label>目标' +
       '<select data-act="study-goal" aria-label="每日作答目标">' + dailyGoals.map(function (n) {
@@ -531,48 +515,52 @@
     }
     return h + '</main>' + navbar('practice');
   }
-  function recordCardAnswer(card, pid, qi, key, grade) {
-    var it = { pid: pid, qi: qi }, id = studyId(it), q = paperData(pid).q[qi];
-    var submitted = Date.now();
-    var result = StudyDB.recordAttempt({
-      qid: id, source: studySource(workingRoute().indexOf('#/q/') === 0 ? qParent : workingRoute()),
-      is_correct: grade > 0, submitted_at: submitted, meta: studyMeta(it),
+  // Both question cards and practice lists commit the attempt before showing a grade.
+  function submitAnswer(it, key, grade, source, session, completed) {
+    var id = studyId(it), q = paperData(it.pid).q[it.qi], submitted = Date.now();
+    var payload = {
+      qid: id, source: source, is_correct: grade > 0, submitted_at: submitted, meta: studyMeta(it),
       answer: { selected: key, correct: optionKey(q) || null, type: key ? 'choice' : 'self' }
-    });
-    if (!result.ok) { toast('学习记录保存失败，请重试。'); return; }
-    progress[id] = { r: grade, k: key, t: submitted };
-    save('km.progress', progress);
-    markCard(card, q, progress[id]);
+    };
+    if (session) {
+      var duration = clockFinish();
+      payload.session_id = session.id;
+      payload.duration_ms = duration;
+      payload.started_at = duration > 0 ? submitted - duration : null;
+      payload.completed = completed;
+      payload.token = session.id + ':' + id;
+    }
+    var recorded = StudyDB.recordAttempt(payload);
+    if (!recorded.ok) {
+      if (session) clockSwitch(id);
+      toast('学习记录保存失败，请重试。');
+      return null;
+    }
+    if (session && study.qTimes) delete study.qTimes[id];
+    var saved = recorded.attempt;
+    progress[id] = { r: saved.is_correct ? 1 : -1, k: saved.answer.selected, t: saved.submitted_at };
+    if (!save('km.progress', progress)) toast('作答已记录，进度未保存。请检查存储空间。');
+    return progress[id];
+  }
+  function recordCardAnswer(card, pid, qi, key, grade) {
+    var route = workingRoute();
+    var source = studySource(route.indexOf('#/q/') === 0 ? qParent : route);
+    var result = submitAnswer({ pid: pid, qi: qi }, key, grade, source);
+    if (result) markCard(card, paperData(pid).q[qi], result);
   }
   function editStudyResult(key, grade) {
-    var id = studyId(study.items[study.pos]);
+    var it = study.items[study.pos], id = studyId(it);
     if (study.results[id]) return;
-    var it = study.items[study.pos], q = paperData(it.pid).q[it.qi], auto = optionKey(q);
-    var duration = clockSubmit();
     var session = ensureStudySession();
+    if (!session) { toast('练习保存失败，请重试。'); return; }
     var completed = studyCount() + 1;
-    var submitted = Date.now();
-    var recorded = StudyDB.recordAttempt({
-      token: (study.sessionId || 'nostudy') + ':' + id + ':' + submitted.toString(36) + ':' + Math.random().toString(36).slice(2, 8),
-      qid: id, session_id: study.sessionId || null,
-      source: study.source || studySource(study.back),
-      is_correct: grade > 0,
-      started_at: duration > 0 ? submitted - duration : null,
-      submitted_at: submitted, duration_ms: duration,
-      answer: { selected: key, correct: auto || null, type: auto ? 'choice' : 'self' },
-      meta: studyMeta(it), completed: completed
-    });
-    if (!recorded.ok) {
-      toast('学习记录保存失败：' + (recorded.error || '本地存储不可用'));
-      if (study.qTimes) study.qTimes[id] = duration;
-      qClock.id = id; qClock.ms = duration;
-      qClock.active = document.visibilityState !== 'hidden';
-      qClock.since = monoNow();
-      return;
-    }
-    study.results[id] = progress[id] = { r: grade, k: key, t: submitted };
-    if (completed === study.items.length && session) StudyDB.endSession(session.id, 'completed');
-    studyOpen = true; save('km.progress', progress); saveStudy(); refreshStudy(!key);
+    var result = submitAnswer(it, key, grade, study.source || studySource(study.back), session, completed);
+    if (!result) return;
+    study.results[id] = result;
+    if (completed === study.items.length) endStudySession('completed');
+    studyOpen = true;
+    saveStudy();
+    refreshStudy(!key);
   }
   function focusStudy(el) {
     if (el) { el.focus(); el.scrollIntoView({ block: 'nearest' }); }
@@ -585,7 +573,7 @@
   }
   function clearStudy() {
     if (!writeStudies(null, [])) { toast('无法清空已保存题单。'); return false; }
-    if (study && study.sessionId) StudyDB.endSession(study.sessionId, 'cancelled');
+    endStudySession('cancelled');
     clockFinish();
     study = null; savedStudies = []; studyOpen = false; studyMap = false; studyFromShelf = false;
     return true;
@@ -606,15 +594,7 @@
   });
   window.addEventListener('pagehide', function () { studyVisibility(true); });
   window.addEventListener('pageshow', function () { studyVisibility(false); });
-  document.addEventListener('click', function (e) {
-    var btn = e.target.closest('[data-act]');
-    if (!btn) {
-      var card=e.target.closest('.study-shelf-item');
-      if(card) $('.study-shelf-status',card).click();
-      return;
-    }
-    var act = btn.getAttribute('data-act');
-    if (act.indexOf('studio-') !== 0 && act.indexOf('study-') !== 0) return;
+  function handleStudyAction(act, btn) {
     if (act === 'study-filter') {
       shelfFilter = btn.getAttribute('data-v');
       route();
@@ -644,8 +624,8 @@
       if (act === 'studio-pending') items = items.filter(function (it) { return !progress[studyId(it)]; });
       launchStudy(items, ctx.title || '单题练习', workingRoute()); return;
     }
-    if (!activeStudy()) return;
-    var it = study.items[study.pos], id = studyId(it), q = paperData(it.pid).q[it.qi];
+    if (act === 'study-goal' || !activeStudy()) return;
+    var it = study.items[study.pos], id = studyId(it);
     if (act === 'study-prev' || act === 'study-next' || act === 'study-jump' || act === 'study-unanswered') {
       var p = study.pos;
       if (act === 'study-unanswered') {
@@ -676,11 +656,11 @@
       btn.setAttribute('aria-expanded', String(studyMap));
       if (studyMap) focusStudy($('#study-map .current'));
     } else if (act === 'study-option') {
-      var a = optionKey(q), k = btn.getAttribute('data-k');
+      var a = optionKey(paperData(it.pid).q[it.qi]), k = btn.getAttribute('data-k');
       if (a) editStudyResult(k, a === k ? 1 : -1);
     } else if (act === 'study-ok' || act === 'study-bad') {
-      if (!optionKey(q) && studyOpen) editStudyResult(null, act === 'study-ok' ? 1 : -1);
+      if (!optionKey(paperData(it.pid).q[it.qi]) && studyOpen) editStudyResult(null, act === 'study-ok' ? 1 : -1);
     } else if (act === 'study-fav') {
       toggleFavorite(id, btn);
     }
-  });
+  }

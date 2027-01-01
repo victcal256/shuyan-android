@@ -22,48 +22,54 @@
       return { from: from, to: to };
     }
     function within(t, b) { return t != null && (b.from == null || t >= b.from) && (b.to == null || t < b.to); }
-    function attemptMatch(a, o, b) {
-      if (!a || a.legacy || !within(finiteTime(a.submitted_at), b)) return false;
+    // SQLite returns 0/1. Older browser saves use booleans, and null means unknown.
+    function yes(v) { return v === true || v === 1; }
+    function matchesFilters(a, o) {
       var m = a.meta || {};
       if (o.subject != null && m.subject !== o.subject) return false;
       var chapter = m.chapter != null ? m.chapter : m.section;
       if (o.chapter != null && chapter !== o.chapter) return false;
       if (o.tag != null && (!Array.isArray(m.tags) || m.tags.indexOf(o.tag) < 0)) return false;
-      if (o.source != null && a.source !== o.source) return false;
-      return true;
+      return o.source == null || a.source === o.source;
     }
-    function select(o) {
+    function select(o, b) {
       o = o || {};
-      var b = bounds(o);
-      return repo.attemptList().filter(function (a) { return attemptMatch(a, o, b); });
+      b = b || bounds(o);
+      return repo.attemptList().filter(function (a) {
+        return a && !a.legacy && within(finiteTime(a.submitted_at), b) && matchesFilters(a, o);
+      });
     }
-    function summary(o) {
-      o = o || {};
-      var all = repo.attemptList(), b = bounds(o), chosen = [], legacy = 0, unknownTime = 0;
-      all.forEach(function (a) {
+
+    // Shared single pass for summaries and charts. Imported rows may be out of order.
+    function aggregate(opts, b, visit) {
+      var total = 0, correct = 0, first = 0, firstCorrect = 0, repeat = 0;
+      var legacy = 0, unknownTime = 0, earliest = Infinity, latest = -Infinity;
+      var seen = new Set();
+      repo.attemptList().forEach(function (a) {
         if (a.legacy) { legacy++; return; }
-        if (finiteTime(a.submitted_at) == null) { unknownTime++; return; }
-        if (attemptMatch(a, o, b)) chosen.push(a);
+        var time = finiteTime(a.submitted_at);
+        if (time == null) { unknownTime++; return; }
+        if (!within(time, b) || !matchesFilters(a, opts)) return;
+        total++;
+        earliest = Math.min(earliest, time);
+        latest = Math.max(latest, time);
+        var right = yes(a.is_correct), initial = yes(a.is_first);
+        if (right) correct++;
+        if (initial) { first++; if (right) firstCorrect++; }
+        else if (a.is_first === false || a.is_first === 0) repeat++;
+        if (visit) visit(a, time, right, initial, !seen.has(a.qid));
+        seen.add(a.qid);
       });
-      var correct = 0, first = 0, firstCorrect = 0, repeat = 0, unknownFirst = 0;
-      var dates = [], seen = Object.create(null);
-      chosen.forEach(function (a) {
-        if (a.is_correct === 1 || a.is_correct === true) correct++;
-        if (a.is_first === true) { first++; if (a.is_correct === 1 || a.is_correct === true) firstCorrect++; }
-        else if (a.is_first === false) repeat++;
-        else unknownFirst++;
-        if (!seen[a.qid]) seen[a.qid] = 1;
-        dates.push(Number(a.submitted_at));
-      });
-      dates.sort(function (a, b) { return a - b; });
-      return { total: chosen.length, correct: correct, first: first, firstCorrect: firstCorrect,
-        repeat: repeat, unknownFirst: unknownFirst, uniqueQuestions: Object.keys(seen).length,
-        accuracy: chosen.length ? correct / chosen.length : null,
+      var unknownFirst = total - first - repeat;
+      return { total: total, correct: correct, first: first, firstCorrect: firstCorrect,
+        repeat: repeat, unknownFirst: unknownFirst, uniqueQuestions: seen.size,
+        accuracy: total ? correct / total : null,
         firstAccuracy: first ? firstCorrect / first : null,
-        sample: chosen.length, coverage: dates.length ? { from: dates[0], to: dates[dates.length - 1] } : null,
+        sample: total, coverage: total ? { from: earliest, to: latest } : null,
         unknown: { legacy: legacy, missingSubmittedAt: unknownTime, firstOrder: unknownFirst },
         denominator: 'formal attempts with known submitted_at in selected range; firstAccuracy uses is_first=true only' };
     }
+    function summary(opts) { return aggregate(opts || {}, bounds(opts)); }
     function page(rows, opts) {
       opts = opts || {};
       var size = Math.max(1, Math.min(100, Math.floor(Number(opts.limit) || 20)));
@@ -145,72 +151,66 @@
       else d.setDate(d.getDate() + (bucket === 'week' ? 7 : 1) * offset);
       return d.getTime();
     }
-    function bucketKey(ms) { return dateKey(ms); }
-    function dayStart(ms) { var d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); }
+    function dayStart(ms) { return startOfBucket(ms, 'day'); }
     function report(opts) {
       opts = opts || {};
       var b = resolve(opts), bucket = opts.bucket === 'week' || opts.bucket === 'month' ? opts.bucket : 'day';
-      var earliest = Infinity, latest = -Infinity;
-      var all = repo.attemptList(), rows = [], legacy = 0, unknownTime = 0, unknownSubject = 0, unknownFirst = 0;
-      all.forEach(function (a) {
-        if (a.legacy) { legacy++; return; }
-        var time = finiteTime(a.submitted_at);
-        if (time == null) { unknownTime++; return; }
-        if (!attemptMatch(a, opts, b)) return;
-        rows.push(a);
-        earliest = Math.min(earliest, time);
-        latest = Math.max(latest, time);
-      });
-      // Synced attempts may arrive out of chronological order.
-      var end = b.to || shiftBucket(dayStart(rows.length ? latest : Date.now()), 'day', 1);
-      var begin = b.from == null ? (rows.length ? earliest : shiftBucket(end, 'day', -7)) : b.from;
-      begin = startOfBucket(begin, bucket);
-      var limitStart = shiftBucket(startOfBucket(end - 1, bucket), bucket, -399);
-      var buckets = [], byKey = Object.create(null), cursor;
-      for (cursor = Math.max(begin, limitStart); cursor < end; cursor = shiftBucket(cursor, bucket, 1)) {
-        var key = bucketKey(cursor);
-        var row = { key: key, from: cursor, to: shiftBucket(cursor, bucket, 1), total: 0, correct: 0, first: 0, firstCorrect: 0, accuracy: null };
-        buckets.push(row); byKey[key] = row;
-      }
-      var correct = 0, first = 0, firstCorrect = 0, seen = Object.create(null), subjects = Object.create(null);
-      var activeDays = new Set();
-      rows.forEach(function (a) {
-        var key = bucketKey(startOfBucket(Number(a.submitted_at), bucket)), row = byKey[key];
-        var right = a.is_correct === 1 || a.is_correct === true;
-        activeDays.add(dateKey(Number(a.submitted_at)));
-        if (right) correct++;
-        if (a.is_first === true) { first++; if (right) firstCorrect++; }
-        else if (a.is_first == null) unknownFirst++;
-        if (row) {
-          row.total++;
-          if (right) row.correct++;
-          if (a.is_first === true) { row.first++; if (right) row.firstCorrect++; }
+      var subjects = Object.create(null), unknownSubject = 0;
+      var activeDays = new Set(), byStart = new Map(), current;
+      var day = 0, tomorrow = 0;
+      var counts = aggregate(opts, b, function (a, time, right, initial, unique) {
+        // Reuse calendar boundaries for consecutive attempts, including DST changes.
+        if (time < day || time >= tomorrow) {
+          day = dayStart(time);
+          tomorrow = shiftBucket(day, 'day', 1);
+          activeDays.add(day);
+          var start = bucket === 'day' ? day : startOfBucket(day, bucket);
+          current = byStart.get(start);
+          if (!current) {
+            current = { total: 0, correct: 0, first: 0, firstCorrect: 0 };
+            byStart.set(start, current);
+          }
         }
-        if (!seen[a.qid]) {
-          seen[a.qid] = 1;
+        current.total++;
+        if (right) current.correct++;
+        if (initial) { current.first++; if (right) current.firstCorrect++; }
+        if (unique) {
           var m = a.meta || {}, s = m.subject || m.exam_track || '未标注';
           subjects[s] = (subjects[s] || 0) + 1;
           if (!m.subject) unknownSubject++;
         }
       });
-      buckets.forEach(function (row) { row.accuracy = row.total ? row.correct / row.total : null; });
+      var range = counts.coverage;
+      var end = b.to || shiftBucket(dayStart(range ? range.to : Date.now()), 'day', 1);
+      var begin = b.from == null ? (range ? range.from : shiftBucket(end, 'day', -7)) : b.from;
+      begin = startOfBucket(begin, bucket);
+      var limitStart = shiftBucket(startOfBucket(end - 1, bucket), bucket, -399);
+      var buckets = [], cursor = Math.max(begin, limitStart);
+      while (cursor < end) {
+        var row = byStart.get(cursor) || { total: 0, correct: 0, first: 0, firstCorrect: 0 };
+        row.key = dateKey(cursor);
+        row.from = cursor;
+        row.to = shiftBucket(cursor, bucket, 1);
+        row.accuracy = row.total ? row.correct / row.total : null;
+        buckets.push(row);
+        cursor = row.to;
+      }
       var duration = 0, sessions = 0, at = Date.now();
       var from = b.from == null ? 0 : b.from, to = b.to == null ? at : b.to;
       repo.sessionList().forEach(function (s) {
-        if (s.status === 'cancelled') return;
-        if (opts.source != null && s.source !== opts.source) return;
+        if (s.status === 'cancelled' || (opts.source != null && s.source !== opts.source)) return;
         var used = 0;
         sessionSpans(s, at).forEach(function (sp) {
-          var a = Math.max(sp[0], from), z = Math.min(sp[1], to);
-          if (z > a) used += z - a;
+          used += Math.max(0, Math.min(sp[1], to) - Math.max(sp[0], from));
         });
         if (used > 0) { duration += used; sessions++; }
       });
       return { period: opts.period || 'custom', bucket: bucket, range: { from: begin, to: end },
-        buckets: buckets, kpis: { total: rows.length, correct: correct, accuracy: rows.length ? correct / rows.length : null,
-          first: first, firstCorrect: firstCorrect, firstAccuracy: first ? firstCorrect / first : null,
-          questions: Object.keys(seen).length, activeDays: activeDays.size, durationMs: duration, sessions: sessions },
-        subjects: subjects, unknown: { legacy: legacy, missingSubmittedAt: unknownTime, missingSubject: unknownSubject, missingFirst: unknownFirst },
+        buckets: buckets, kpis: { total: counts.total, correct: counts.correct, accuracy: counts.accuracy,
+          first: counts.first, firstCorrect: counts.firstCorrect, firstAccuracy: counts.firstAccuracy,
+          questions: counts.uniqueQuestions, activeDays: activeDays.size, durationMs: duration, sessions: sessions },
+        subjects: subjects, unknown: { legacy: counts.unknown.legacy, missingSubmittedAt: counts.unknown.missingSubmittedAt,
+          missingSubject: unknownSubject, missingFirst: counts.unknownFirst },
         denominator: 'formal attempts with known submitted_at in selected range' };
     }
     function csvCell(v) {
@@ -220,7 +220,7 @@
 
     function candidates() {
       var c = { subjects: {}, chapters: {}, tags: {}, sources: {} };
-      StudyDB.attemptList().forEach(function (a) {
+      repo.attemptList().forEach(function (a) {
         var m = a.meta || {};
         if (m.subject) c.subjects[m.subject] = 1;
         if (m.chapter) c.chapters[m.chapter] = 1;
@@ -232,8 +232,8 @@
     }
 
     function csv(opts) {
-      var b = resolve(opts);
-      var rows = repo.attemptList().filter(function (a) { return attemptMatch(a, opts, b); }).slice().sort(function (a, b) { return (a.submitted_at || 0) - (b.submitted_at || 0); });
+      opts = opts || {};
+      var rows = select(opts, resolve(opts)).sort(function (a, b) { return (a.submitted_at || 0) - (b.submitted_at || 0); });
       var out = ['submitted_at,qid,is_correct,is_first,attempt_number,duration_ms,source,subject,chapter,selected'];
       rows.forEach(function (a) {
         var m = a.meta || {}, ans = a.answer || {};

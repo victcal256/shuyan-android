@@ -178,7 +178,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String pdfImage(String filename) {
             if (filename == null || filename.length() > 64 ||
-                    !filename.matches("[0-9]{4}-math(?:[1-5]|mba)(?:-answers)?-[0-9]+-[0-9]+\\.png")) return "";
+                    !filename.matches("[0-9]{4}-math(?:[1-5]|mba)(?:-answers)?-[0-9]+-[0-9]+\\.(?:png|svg)")) return "";
             try (java.io.InputStream in = getAssets().open("bank/" + filename)) {
                 java.io.ByteArrayOutputStream data = new java.io.ByteArrayOutputStream();
                 byte[] buffer = new byte[8192];

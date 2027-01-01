@@ -12,8 +12,8 @@ var kmQrSync = (function (win) {
   var RECORD_ID = /^[^#\u0000-\u001f\u007f]{1,100}#[0-9]{1,9}$/;
   var active, serial = 0;
 
-  function validCode(code) {
-    return typeof code === 'string' && code.length <= MAX_CODE && KM_CODE.test(code) &&
+  function validCode(code, limit) {
+    return typeof code === 'string' && code.length <= (limit || MAX_CODE) && KM_CODE.test(code) &&
       !/\s/.test(code) && (code.length - 4) % 4 !== 1;
   }
   function hash(code) {
@@ -66,8 +66,17 @@ var kmQrSync = (function (win) {
     return indices;
   };
 
-  function verifyPayload(code, codec) {
-    if (!validCode(code)) throw new Error('Unrecognized sync code');
+  function verifyText(text, codec) {
+    // Older exports could omit the prefix, wrap lines or use padded base64.
+    var code = String(text || '').replace(/\s+/g, '').replace(/={1,2}$/, '')
+      .replace(/\+/g, '-').replace(/\//g, '_');
+    if (code.indexOf('KM1.') !== 0) code = 'KM1.' + code;
+    return verifyPayload(code, codec, true);
+  }
+
+  function verifyPayload(code, codec, textMode) {
+    // The frame limit only applies to QR. Both paths share the decoded size limit.
+    if (!validCode(code, textMode ? MAX_JSON * 2 : MAX_CODE)) throw new Error('Unrecognized sync code');
     var compressed = codec.unb64u(code.slice(4));
     var stream = new codec.pako.Inflate({ raw: true, chunkSize: 32768 });
     var size = 0, chunks = [];
@@ -80,6 +89,10 @@ var kmQrSync = (function (win) {
     var bytes = new Uint8Array(size), offset = 0;
     chunks.forEach(function (chunk) { bytes.set(chunk, offset); offset += chunk.length; });
     var obj = JSON.parse(codec.bytesToStr(bytes));
+    if (textMode && obj && typeof obj === 'object') {
+      if (obj.v == null) obj.v = 1;
+      if (obj.f == null) obj.f = [];
+    }
     if (!obj || obj.v !== 1 || !obj.p || typeof obj.p !== 'object' || Array.isArray(obj.p) ||
         !Array.isArray(obj.f)) throw new Error('Invalid sync record');
     var keys = Object.keys(obj.p);
@@ -87,6 +100,10 @@ var kmQrSync = (function (win) {
     function validId(id) { var m = typeof id === 'string' && RECORD_ID.exec(id); return m && m[0] === id; }
     keys.forEach(function (id) {
       var a = obj.p[id];
+      if (textMode && Array.isArray(a) && a.length === 3) {
+        if (a[1] == null || Number.isSafeInteger(a[1])) a[1] = a[1] == null ? '' : String(a[1]);
+        if (a[2] == null) a[2] = 0;
+      }
       if (!validId(id) || !Array.isArray(a) || a.length !== 3 || (a[0] !== 1 && a[0] !== -1) ||
           typeof a[1] !== 'string' || a[1].length > 32 || !Number.isSafeInteger(a[2]) || a[2] < 0) {
         throw new Error('Invalid question record');
@@ -349,7 +366,7 @@ var kmQrSync = (function (win) {
     if (kind === 'done') { s.request = ''; s.chunks = null; s.busy = false; renderImport(s); }
   }
   return {
-    frames: frames, parseFrame: parseFrame, Collector: Collector, verifyPayload: verifyPayload,
+    frames: frames, parseFrame: parseFrame, Collector: Collector, verifyPayload: verifyPayload, verifyText: verifyText,
     close: close, nativeEvent: nativeEvent,
     open: function (isImport, ops) {
       if (!win.qrcode || !win.jsQR || !win.sha256) { ops.legacy(isImport); return; }
@@ -361,6 +378,4 @@ var kmQrSync = (function (win) {
 
 if (typeof module === 'object' && module.exports) {
   module.exports = kmQrSync;
-} else {
-  window.MathQrSync = { nativeEvent: kmQrSync.nativeEvent, close: kmQrSync.close, openSync: openSync };
 }

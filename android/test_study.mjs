@@ -88,6 +88,50 @@ try {
   await mkdir(output,{recursive:true});
   await resize(390,844);
   await load(source,'.dash-hero');
+  // Optional full-bank pass. Use the same iframe measurements and script-free
+  // output as the Android print dialog. Check that page breaks neither lose
+  // nor duplicate content, even for multi-page derivations.
+  if (process.argv.includes('--check-print')) {
+    const ids = await page("Array.from(document.querySelectorAll('script[id^=pb-]'),s=>s.id)");
+    const totals = {questions:0, answers:0, inline:0};
+    for (const id of ids) {
+      const paper = await page("JSON.parse(pako.ungzip(Uint8Array.from(atob(document.getElementById("+JSON.stringify(id)+").textContent),c=>c.charCodeAt(0)),{to:'string'}))");
+      const rows = paper.q.map(({n,a,h,x,pdf})=>({label:paper.name+' - 第 '+n+' 题',q:{a,h,x,pdf}}));
+      for (const {q} of rows) for (const k of ['h','x']) {
+        for (const [src,file] of q[k].matchAll(/src="bank\/([a-z0-9-]+\.svg)"/g)) {
+          const svg = await readFile(join(resolve(process.argv[2]),'..','bank',file));
+          q[k] = q[k].replace(src,'src="data:image/svg+xml;base64,'+svg.toString('base64')+'"');
+        }
+      }
+      await page('window.printRows='+JSON.stringify(rows)+';true');
+      for (const part of Object.keys(totals)) {
+        const stats = await page(`(async()=>{
+          const flow = kmPdfFlow('练习',printRows,'${part}');
+          const html = await new Promise((resolve,reject)=>kmPdfPaginate(flow,resolve,reject));
+          const height = doc=>Array.from(doc.images).reduce((sum,img)=>sum+Number(img.getAttribute('height')),0);
+          const original = height(new DOMParser().parseFromString(flow,'text/html'));
+          const frame = document.createElement('iframe');
+          frame.style.cssText='position:fixed;left:-20000px;width:180mm;height:1200px';
+          document.body.appendChild(frame);
+          const doc=frame.contentDocument;
+          doc.open(); doc.write(html); doc.close();
+          await Promise.all(Array.from(doc.images,img=>img.decode()));
+          const pages=Array.from(doc.querySelectorAll('.pbody'));
+          const out=[pages.length,doc.querySelectorAll('.qhead:not(.cont)').length,
+            pages.some(b=>b.scrollHeight>b.clientHeight+1 || b.scrollWidth>b.clientWidth+1),
+            height(doc)-original,doc.querySelectorAll('.cont').length];
+          frame.remove();
+          return out;
+        })()`);
+        assert(stats[0]>0 && stats[1]===rows.length && !stats[2] && stats[3]===0 &&
+          (part!=='questions' || !stats[4]),id+' '+part+' '+stats);
+        totals[part]+=stats[0];
+      }
+    }
+    await page('delete window.printRows');
+    console.log('PASS: A4 print layouts for',ids.length,'papers',totals);
+  }
+
   await noPageOverflow();
   assert.equal(await page('document.querySelectorAll(".nav a").length'),5);
   assert.deepEqual(await page(`['.dash-hero','.hero-primary','.nav a.on'].map(s=>getComputedStyle(document.querySelector(s)).borderTopLeftRadius)`), ['20px','12px','14px']);
@@ -343,7 +387,9 @@ try {
   await noPageOverflow();
   await resize(390,844);
   await shot('study-stats.png');
+  await page('window.originalGrid = document.querySelector(".stat-grid"); true');
   await act('stat-chart','[data-v="count"]');
+  assert(await page('window.originalGrid === document.querySelector(".stat-grid")'), 'chart toggle replaced the dashboard');
   assert(await exists('[data-act="stat-chart"][data-v="count"][aria-pressed="true"]'));
   assert.equal(await page('Number(document.querySelector(".stat-bar-col:last-child b").textContent)'),chartToday.count);
   assert.equal(await page(`[...document.querySelectorAll('.stat-bar-track b')].reduce((sum, el)=>sum + Number(el.textContent),0)`),
@@ -352,6 +398,8 @@ try {
   await clicked('.stat-bar-col:first-child button');
   assert(await page('document.querySelector(".stat-detail").textContent.includes("暂无作答")'));
   await act('stat-chart','[data-v="accuracy"]');
+  assert(await exists('.stat-bar-col:first-child button[aria-pressed="true"]'));
+  assert(await page('document.querySelector(".stat-detail").textContent.includes("暂无作答")'));
   await clicked('[data-act="stat-period"][data-v="30"]');
   await until(() => page('location.hash === "#/stats/30" && document.querySelector(".stat-heading p").textContent === "按周统计"'), '30 day stats');
   assert(await page('document.querySelectorAll(".stat-bar-col").length <= 6'));
@@ -448,15 +496,57 @@ try {
   assert(!await exists('#syncov'));
   await act('sync-in');
   await clicked('[data-qr=legacy]');
-  await page(`(() => { const legacy={v:1,t:8,p:{'math2-2026#0':[-1,'A',42]},f:['math2-2026#0'],s:{theme:'light',fs:100}}; const z=pako.deflateRaw(new TextEncoder().encode(JSON.stringify(legacy))); document.getElementById('syncta').value='KM1.'+btoa(String.fromCharCode(...z)).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,''); return true; })()`);
+  await page(`window.packLegacy = data => {
+    const z = pako.deflateRaw(new TextEncoder().encode(JSON.stringify(data)));
+    return btoa(String.fromCharCode(...z));
+  };
+  window.syncBefore = [localStorage.getItem('km.progress'), localStorage.getItem('km.favs')];
+  document.getElementById('syncta').value = packLegacy({p:{'math2-2026#0':[-1,'A',42],bad:[1,'',0]}});
+  true`);
   await act('sync-do');
+  assert(await exists('#syncta'), 'invalid text must not close the dialog');
+  const unchanged = () => page("syncBefore[0]===localStorage.getItem('km.progress') && syncBefore[1]===localStorage.getItem('km.favs')");
+  assert(await unchanged());
+  await page(`window.oldSet = Storage.prototype.setItem;
+    Storage.prototype.setItem = function(k,v) {
+      if (k === 'km.favs') throw new Error('quota');
+      return oldSet.call(this,k,v);
+    };
+    document.getElementById('syncta').value = '  '+packLegacy({v:1,t:8,p:{'math2-2026#0':[-1,'A',42]},f:['math2-2026#0']})+'  ';
+    true`);
+  await act('sync-do');
+  assert(await exists('#syncta'), 'a failed write must allow retry');
+  assert(await unchanged(), 'quota failure changed progress');
+  await page('Storage.prototype.setItem=oldSet;true');
+  await act('sync-do');
+  assert(!await exists('#syncta'));
+  console.log('PASS: malformed text, rollback of failed sync and retry with unprefixed legacy text.');
   await resize(390,844);
   assert.equal(await page('JSON.parse(localStorage.getItem("km.progress"))["math2-2026#0"].r'),-1);
   assert(await page('JSON.parse(localStorage.getItem("km.favs")).includes("math2-2026#0")'));
   await go('#/search','#q');
+  await page(`(() => {
+    const el = document.getElementById('q');
+    el.value = '高等数学';
+    el.dispatchEvent(new Event('input',{bubbles:true}));
+  })()`);
+  await until(()=>exists('[data-act="more"]'), 'search pagination');
+  assert.equal(await page('document.querySelectorAll(".qres").length'),60);
+  await page('window.firstPreview = document.querySelector(".qres img"); true');
+  await act('more');
+  await act('more');
+  assert(await page('window.firstPreview && window.firstPreview === document.querySelector(".qres img")'));
+  assert.equal(await page('new Set(Array.from(document.querySelectorAll(".qres"), e => e.dataset.go)).size'),180);
+  assert.equal(await page('document.querySelector(".search-summary button").textContent'), '练习这 180 题');
+  await clicked('.qres:nth-of-type(181)');
+  await until(()=>exists('.qcard'), 'last question from appended search results');
+  assert(await page('document.querySelector(".top").textContent.includes("180/180")'));
+  await go('#/search','#q');
+  assert.equal(await page('document.querySelectorAll(".qres").length'),180);
   await page(`(() => { const el=document.getElementById('q'); el.value='特征值'; el.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   await until(()=>exists('.qres'), 'search');
   await until(()=>exists('.qres .snip img.pdf-fragment'), 'search results show original formulas');
+  assert(await page('document.querySelectorAll(".qres").length <= 60'));
   await shot('search-results.png');
   await page(`(() => { const el=document.getElementById('q'); el.value='甲乙两人赛跑'; el.dispatchEvent(new Event('input',{bubbles:true})); return true; })()`);
   const raceResult = '.qres[data-go="#/q/math2-2017/5"]';
@@ -485,9 +575,9 @@ try {
     };
     return true;
   })()`);
-  const files = await page("Array.from(document.querySelectorAll('script[id^=pb-]')).filter(s=>/math[12]-(2017|2024|2026)$/.test(s.id)).flatMap(s=>JSON.parse(pako.ungzip(Uint8Array.from(atob(s.textContent),c=>c.charCodeAt(0)),{to:'string'})).q.map(q=>q.h+q.x)).flatMap(s=>Array.from(s.matchAll(/bank\\/([a-z0-9-]+\\.png)/g),m=>m[1]))");
+  const files = await page("Array.from(document.querySelectorAll('script[id^=pb-]')).filter(s=>/math[12]-(2017|2024|2026)$/.test(s.id)).flatMap(s=>JSON.parse(pako.ungzip(Uint8Array.from(atob(s.textContent),c=>c.charCodeAt(0)),{to:'string'})).q.map(q=>q.h+q.x)).flatMap(s=>Array.from(s.matchAll(/bank\\/([a-z0-9-]+\\.(?:svg|png))/g),m=>m[1]))");
   const images = {};
-  for (const name of files) images[name] = (await readFile(join(resolve(process.argv[2]),'..','bank',name))).toString('base64');
+  for (const name of new Set(files.concat(files.map(name=>name.replace(/\.svg$/,'.png'))))) images[name] = (await readFile(join(resolve(process.argv[2]),'..','bank',name))).toString('base64');
   await page('window.testPng='+JSON.stringify(images)+';window.Native.pdfImage=name=>window.testPng[name];true');
   const aiCalls = () => page('window.kmMock.requests.length');
   const aiRequest = () => page('window.kmMock.requests.slice(-1)[0].messages');
@@ -508,7 +598,7 @@ try {
   await aiGeometry(320,640); await delay(380);
   await shot('ai-setup.png');
   await act('ai-question');
-  assert(await page("document.querySelector('#ai-question .stem img').src.includes('2017-math2-6-0.png')"));
+  assert(await page("document.querySelector('#ai-question .stem img').src.match(/2017-math2-6-0[.](svg|png)$/)"));
   assert.equal(await page('window.__back()'),'up');
   assert(await exists('#ai-workspace #ai-question[hidden]'));
   await aiGeometry(390,844); await aiGeometry(1200,800); await aiGeometry(390,420);
@@ -791,7 +881,13 @@ try {
   const drawTest = await page(`(() => {
     const script = [...document.scripts].find(s => s.textContent.includes('function drawRandomItems'));
     const snippet = script.textContent.split('  var randomAliases;')[1].split('  function randomHTML')[0];
-    const draw = new Function('Math', 'function qid(pid, qi){return pid+"#"+qi;} var randomAliases;' + snippet + ';return drawRandomItems;')({floor:Math.floor,random:()=>0.99999});
+    let draws = 0;
+    const rng = Object.create(Math);
+    rng.random = () => { draws++; return 0.99999; };
+    const draw = new Function('Math', 'function qid(pid, qi){return pid+"#"+qi;} var randomAliases;' + snippet + ';return drawRandomItems;')(rng);
+    const many = Array.from({length:3135},(_,qi)=>({pid:'test',qi}));
+    const ten = draw(many,10);
+    if (draws > 10 || ten.length !== 10 || new Set(ten).size !== 10) throw Error('partial shuffle failed');
     const copies=['math1-2016','math2-2016','math3-2016'].map(pid=>({pid,qi:1}));
     return [draw(copies.concat(copies[0]),10).map(it=>it.pid),draw(copies.slice(1),10).map(it=>it.pid)];
   })()`);
@@ -878,6 +974,12 @@ try {
   await writeFile(join(output,'sample-word-inline.json'),inlineWord.data);
   await chooseExport('#km-export-format','pdf');
   const inline=await exportSend('inline','print');
+  if (files.some(name=>name.endsWith('.svg'))) {
+    const word = JSON.parse(inlineWord.data);
+    assert(word.xml.includes('asvg:svgBlip'));
+    assert(word.media.some(m=>m.type==='image/svg+xml') && word.media.some(m=>m.type==='image/png'));
+    assert(inline.data.includes('data:image/svg+xml;base64,') && !inline.data.includes('data:image/png;'));
+  }
   assert.equal(inline.format,'pdf'); assert(inline.data.includes('class="pblk stem"') && inline.data.includes('class="ans-body"'));
   assert(inline.data.includes('.fx-rows{display:inline-table'), 'cases formula CSS missing');
   assert(!/<script\b/.test(inline.data));
@@ -985,7 +1087,7 @@ try {
   assert(await page("document.body.innerText.includes('无法匹配新卷')"));
   await act('study-resume');
   await until(()=>exists('.study-question'),'mixed legacy paper');
-  assert(await page("document.querySelector('.study-question img').src.includes('2017-math2-6-0.png')"));
+  assert(await page("document.querySelector('.study-question img').src.match(/2017-math2-6-0[.](svg|png)$/)"));
   assert(await page("document.querySelector('.study-review').textContent.includes('旧版答对')"));
   assert(!await exists('.study-question .wrong'));
   await go('#/paper/mathmba-1995','.qcard[data-pid="mathmba-1995"]');

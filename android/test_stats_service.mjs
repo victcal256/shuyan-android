@@ -1,6 +1,5 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import vm from 'node:vm';
 import assert from 'node:assert/strict';
 
 const root = process.cwd();
@@ -83,6 +82,31 @@ const empty = Stats.report({ from: '2026-12-01', to: '2026-12-03' });
 assert.equal(empty.kpis.total, 0);
 assert.equal(empty.buckets.length, 3);
 assert.equal(empty.buckets[0].accuracy, null);
+
+const mixed = load({ ...repo, attemptList: () => [
+  attempt('c', 'q1', day(3), true, false, {}, {is_first:0}),
+  attempt('a', 'q1', day(1), true, true, {}, {is_first:1}),
+  attempt('b', 'q2', day(1), false, true),
+  attempt('d', 'q3', day(2), false, false, {}, {is_first:null})
+] }, {});
+const totals = mixed.summary();
+assert.deepEqual(totals.coverage,{from:day(1),to:day(3)});
+assert.equal(totals.first,2);
+assert.equal(totals.firstCorrect,1);
+assert.equal(totals.repeat,1);
+assert.equal(totals.unknownFirst,1);
+assert.equal(mixed.csv().split('\n').length,5);
+for (const bucket of ['day','week','month']) {
+  const report = mixed.report({bucket});
+  assert.equal(report.kpis.first,2);
+  assert.equal(report.kpis.activeDays,3);
+  assert.equal(report.unknown.missingFirst,1);
+  assert.equal(report.buckets.reduce((sum,b)=>sum+b.first,0),2);
+  assert.equal(report.buckets.reduce((sum,b)=>sum+b.total,0),4);
+}
+const long = mixed.report({from:'2020-01-01',to:'2026-11-03'});
+assert.equal(long.buckets.length,400);
+assert.equal(long.kpis.total,4);
 
 console.log('PASS: stats report totals, buckets, filters, activity duration, CSV and unknown data');
 console.log('      total=5 correct=3 first=3 firstCorrect=2 duration=180000 subjects=3');

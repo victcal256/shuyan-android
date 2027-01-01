@@ -308,6 +308,8 @@ if __name__=='__main__':
         try:
             with db:
                 assemble(db,files,cache)
+                from pdf_vectors import add_vectors
+                add_vectors(db,args.root)
         finally:
             db.close()
         (cache/'bank.db').rename(args.database)

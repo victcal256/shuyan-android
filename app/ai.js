@@ -93,46 +93,16 @@
     }
     return aiChats[key];
   }
-  function aiQuery(turn) {
-    if (!turn.refs.length) return turn.query;
-    return turn.parts.map(function(p){
-      return typeof p==='string'?p:'\n【引用片段】\n'+p.quote+'\n【引用结束】\n';
-    }).join('').trim();
-  }
-  // A draft can be automatic (null), explicitly on, or explicitly off.
-  function aiRoute(chat) {
-    var ids = new Set(chat.draft.filter(p=>p.quote).map(p=>p.uid));
-    var branch = chat.branch == null ? ids.size > 0 : chat.branch;
-    if (!branch) return {branch:false, parent:null};
-    // A comparison across answers belongs to the main thread, not the last quoted branch.
-    var source = chat.target || (ids.size === 1 ? ids.values().next().value : null);
-    var parent = chat.turns.find(t=>t.uid===source);
-    if (!parent) parent = chat.turns.slice().reverse().find(t=>!t.branch && t.state==='done');
-    return {branch:true, parent:parent ? parent.uid : null};
-  }
-  function aiHistory(chat, turn) {
-    var history = [], parent = turn.parent;
-    for (var i=chat.turns.length-1; i>=0 && history.length<7; i--) {
-      var prev=chat.turns[i];
-      if (prev===turn) continue;
-      if (turn.branch && parent) {
-        if (prev.uid!==parent) continue;
-        parent=prev.parent;
-      } else if (prev.branch) continue;
-      if (prev.state==='done' && prev.answer.trim()) history.unshift(prev);
-    }
-    return history;
-  }
   function aiBuildMessages(chat, turn) {
-    var query=aiQuery(turn);
+    var query=aiThread.query(turn);
     var vision = aiOfficial() && aiConfig.model !== 'deepseek-v4-pro';
     if (!chat.context || chat.context.vision !== vision) chat.context = { vision:vision, value:aiMath.question(chat.question,chat.source,vision) };
-    var context = chat.context.value, recent = aiHistory(chat, turn);
-    var first = context.text + '\n\n【学生提问】\n' + (recent.length?aiQuery(recent[0]):query);
+    var context = chat.context.value, recent = aiThread.history(chat, turn);
+    var first = context.text + '\n\n【学生提问】\n' + (recent.length?aiThread.query(recent[0]):query);
     var content = context.images.length ? [{type:'text',text:first}].concat(context.images.map(function(img){return {type:'image_url',image_url:{url:img}};})) : first;
     var msgs = [{role:'system',content:AI_SYSTEM},{role:'user',content:content}];
     recent.forEach(function(t,i){
-      if(i) msgs.push({role:'user',content:aiQuery(t)});
+      if(i) msgs.push({role:'user',content:aiThread.query(t)});
       msgs.push({role:'assistant',content:t.answer.slice(0,8500)+(t.answer.length>8500?'\n[较早回答的后半段略]':'')});
     });
     if (recent.length) msgs.push({role:'user',content:query});
@@ -173,7 +143,7 @@
   }
   function aiUpdateSend() {
     if (!aiView) return;
-    var v = aiView, ready = !!aiTyped(v.chat.draft);
+    var v = aiView, ready = !!aiThread.typed(v.chat.draft);
     v.send.disabled = v.input.disabled || !!aiActive || !ready;
   }
   // A citation is one editing unit. Never read the nested KaTeX DOM as the question.
@@ -210,9 +180,6 @@
     dst.replaceChildren();
     parts.forEach(function(p){dst.append(typeof p==='string'?p:aiChip(p));});
   }
-  function aiTyped(parts){
-    return parts.filter(function(p){return typeof p==='string';}).join('').trim();
-  }
   function aiReadEditor(v){
     var parts=[],plain='';
     function flush(){if(plain) parts.push(plain);plain='';}
@@ -238,7 +205,7 @@
       v.caret=s.getRangeAt(0).cloneRange();
   }
   function aiInsertQuote(v,turn,quote){
-    if(v.chat.draft.reduce((n,p)=>n+(p.quote||'').length,quote.length)>6000){
+    if(aiThread.quoteLength(v.chat.draft) + quote.length > 6000){
       aiUiError('引用合计最多 6000 字，请缩短或移除部分引用。');return;
     }
     if(!v.chat.draft.some(p=>p.quote) && v.chat.branch===false) v.chat.branch=null;
@@ -256,11 +223,11 @@
     chip.scrollIntoView({block:'nearest'});
   }
   function aiCompose(v){
-    var parts=v.chat.draft, refs=parts.filter(p=>p.quote);
-    if(refs.reduce((sum,p)=>sum+p.quote.length,0)>6000){
+    var parts=v.chat.draft;
+    if(aiThread.quoteLength(parts) > 6000){
       aiUiError('引用合计最多 6000 字，请缩短或移除部分引用。');return;
     }
-    aiSend(aiTyped(parts),false,parts);
+    aiSend(aiThread.typed(parts),false,parts);
   }
   function aiControls() {
     if (!aiView) return;
@@ -456,7 +423,7 @@
     return button;
   }
   function aiDraft(v) {
-    var mode=$('.ai-branch',v.root), route=aiRoute(v.chat);
+    var mode=$('.ai-branch',v.root), route=aiThread.route(v.chat);
     var target=v.chat.turns.find(t=>t.uid===route.parent);
     var label=$('.ai-target',v.root);
     label.hidden=!target;
@@ -499,16 +466,7 @@
     var top=(folded?row.own:row.summary).getBoundingClientRect().top;
     var feedTop=v.feed.getBoundingClientRect().top;
     aiCloseTools(v);
-    if (folded) {
-      var descendants=new Set([turn.uid]);
-      v.rows.forEach(function(r){
-        if (descendants.has(r.turn.parent)) {
-          descendants.add(r.turn.uid);
-          if (r.turn.state!=='waiting') r.turn.folded=true;
-        }
-      });
-    }
-    turn.folded=folded;
+    aiThread.fold(v.chat.turns, turn, folded);
     aiVisibility(v);
     var next=folded?row.summary:row.own;
     v.feed.scrollTop+=next.getBoundingClientRect().top-Math.max(feedTop+8,top);
@@ -711,10 +669,8 @@
     aiConfig = readAiConfig();
     if (!aiConfig.configured || !aiBridge()) { aiControls(); return; }
     var composed=!!parts;
-    parts=parts || [query];
-    var chat = aiView.chat, last=chat.turns[chat.turns.length-1];
-    var route = composed ? aiRoute(chat) : {branch:!!last && last.branch, parent:last && last.branch ? last.uid : null};
-    var turn = retry ? last : {query:query, parts:parts, refs:parts.filter(p=>p.quote), branch:route.branch, parent:route.parent};
+    var chat = aiView.chat;
+    var turn = retry ? chat.turns[chat.turns.length - 1] : aiThread.newTurn(chat, query, parts);
     var id = 'qm-' + Date.now() + '-' + (++aiSeq);
     var code = 'invalid';
     try {
@@ -731,19 +687,7 @@
     turn.folded = false;
     if (retry && turn.state==='done') turn.previous = turn.answer;
     turn.answer = ''; turn.note = ''; turn.phase = 'connecting'; turn.state = 'waiting';
-    if (!retry) {
-      chat.turns.push(turn);
-      // Reveal the path even if a quoted answer was folded while drafting.
-      var ancestor=turn.parent;
-      for(var i=chat.turns.length-2;i>=0 && ancestor;i--) {
-        var t=chat.turns[i];
-        if(t.uid===ancestor){ t.folded=false; ancestor=t.parent; }
-      }
-      if(chat.turns.length>48){
-        var removed=chat.turns.shift();
-        chat.turns.forEach(t=>{ if(t.parent===removed.uid) t.parent=null; });
-      }
-    }
+    if (!retry) aiThread.append(chat, turn);
     aiActive = { id:id, chat:chat, turn:turn };
     if (composed) {
       aiView.input.replaceChildren(); aiView.caret=null; aiReadEditor(aiView);
@@ -785,7 +729,7 @@
     document.body.classList.add('ai-open');
     app.setAttribute('aria-hidden','true'); app.setAttribute('inert','');
     $('.ai-branch',root).onclick = $('.ai-target',root).onclick = function(){
-      chat.branch = !aiRoute(chat).branch;
+      chat.branch = !aiThread.route(chat).branch;
       if(!chat.branch) chat.target=null;
       aiDraft(v);
     };
@@ -885,7 +829,8 @@
         if (!aiView) break;
         if (aiView.input.disabled) { aiControls(); break; }
         var v = aiView, prompt = aiPrompts[Number(b.dataset.index)][2];
-        if (!aiTyped(v.chat.draft) || aiPrompts.some(function(p){ return p[2]===aiTyped(v.chat.draft); })) {
+        var typed = aiThread.typed(v.chat.draft);
+        if (!typed || aiPrompts.some(function(p){ return p[2]===typed; })) {
           v.input.textContent=prompt; aiReadEditor(v);
         } else {
           aiUiError('已保留你写的内容，清空后可使用快捷提问。');

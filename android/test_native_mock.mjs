@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -49,7 +49,7 @@ const mock = String.raw`(() => {
       session_id: o.session_id || null, answer: o.answer || {},
       is_correct: o.is_correct ? 1 : 0, started_at: o.started_at ?? null,
       submitted_at: o.submitted_at, duration_ms: o.duration_ms ?? null,
-      attempt_number: q.n, is_first: q.n === 1, source: o.source || 'custom',
+      attempt_number: q.n, is_first: q.n === 1 ? 1 : 0, source: o.source || 'custom',
       legacy: 0, meta: o.meta || {}, created_at: Date.now()
     };
     st.attempts.push(a); st.qstats[o.qid] = q; st.tokens[o.token] = a;
@@ -70,9 +70,11 @@ const mock = String.raw`(() => {
     if (method === 'pauseSession') { const s = st.sessions.find(x => x.id === o.id); s.status = 'paused'; return ok(s); }
     if (method === 'resumeSession') { const s = st.sessions.find(x => x.id === o.id); s.status = 'active'; s.active_since = Date.now(); return ok(s); }
     if (method === 'endSession') { const s = st.sessions.find(x => x.id === o.id); s.status = o.status || 'completed'; s.ended_at = Date.now(); return ok(s); }
-    if (method === 'touchSession') return ok({});
+    if (method === 'touchSession') return ok(st.sessions.find(s => s.id === o.id));
     if (method === 'recordAttempt') {
       if (st.tokens[o.token]) return JSON.stringify({ ok: true, duplicate: true, data: st.tokens[o.token] });
+      const session = st.sessions.find(s => s.id === o.session_id);
+      if (session) session.completed_question_count = o.completed;
       return ok(attempt(o));
     }
     if (method === 'attemptsFor') return ok(st.attempts.filter(a => a.qid === o.id));
@@ -112,22 +114,35 @@ try {
   await until(() => page('document.readyState === "complete" && typeof StudyDB !== "undefined"'), 'app load');
   const first = await page(`(() => {
     StudyDB.init();
-    const s = StudyDB.beginSession({ source: 'paper', title: 'mock', total: 1 });
+    const s = StudyDB.beginSession({ source: 'paper', title: 'mock', total: 1 }).session;
     const now = Date.now();
     const r1 = StudyDB.recordAttempt({ token: 'mock-token-1', qid: 'mock-q-1', session_id: s.id, is_correct: true,
       answer: { selected: 0, correct: 0, type: 'choice' }, started_at: now - 1200, submitted_at: now,
-      duration_ms: 1200, source: 'paper', meta: { paper_id: 'mock' } });
+      duration_ms: 1200, completed: 1, source: 'paper', meta: { paper_id: 'mock' } });
     const r2 = StudyDB.recordAttempt({ token: 'mock-token-1', qid: 'mock-q-1', session_id: s.id, is_correct: true,
       answer: { selected: 0, correct: 0, type: 'choice' }, submitted_at: now, duration_ms: 1200, source: 'paper', meta: {} });
     return { ok1: r1.ok, ok2: r2.ok, dup: r2.duplicate, attempts: StudyDB.attemptsFor('mock-q-1').length,
-      stats: StudyDB.stats().total, calls: window.__nativeCalls.slice() };
+      stats: StudyDB.stats().total, first: StudyDB.stats().first, report: StudyStats.report().kpis.first,
+      completed: JSON.parse(Native.study('snapshot','{}')).data.sessions[0].completed_question_count,
+      calls: window.__nativeCalls.slice() };
   })()`);
   assert.equal(first.ok1, true, 'native record failed');
   assert.equal(first.ok2, true, 'duplicate record failed');
   assert.equal(first.dup, true, 'duplicate token not detected');
   assert.equal(first.attempts, 1, 'duplicate created a second attempt');
   assert.equal(first.stats, 1, 'stats did not use native cache');
+  assert.equal(first.first, 1);
+  assert.equal(first.report, 1);
+  assert.equal(first.completed, 1);
   assert(first.calls.includes('snapshot') && first.calls.includes('beginSession') && first.calls.includes('recordAttempt'), 'native methods were not called');
+  await until(() => page('JSON.parse(localStorage.getItem("km.sdb.v1"))?.attempts.length === 1'), 'native fallback copy');
+  const mirrored = await page(`(() => {
+    const session = StudyDB.beginSession({ total: 1 }).session;
+    StudyDB.endSession(session.id,'completed');
+    window.dispatchEvent(new Event('pagehide'));
+    return JSON.parse(localStorage.getItem("km.sdb.v1")).sessions.at(-1).status;
+  })()`);
+  assert.equal(mirrored,'completed');
 
   const failed = await page(`(() => {
     window.Native.study = () => JSON.stringify({ ok: false, error: 'disk full' });
@@ -137,10 +152,9 @@ try {
   })()`);
   assert.equal(failed.ok, false, 'native failure was reported as success');
   assert.equal(failed.attempts, 0, 'failed native write mutated the cache');
-  await page(`localStorage.clear(); localStorage.setItem('km.progress', JSON.stringify({ qlegacy: { r: 1, k: 2, t: Date.now() - 86400000 } })); location.reload(); true`);
-  await until(() => page('document.readyState === "complete" && typeof StudyDB !== "undefined"'), 'reload');
-  console.log('LS_AFTER_RELOAD', await page('localStorage.getItem("km.progress")'));
-  console.log('SNAP', await page('Native.study("snapshot","{}")'));
+  await page(`localStorage.clear(); localStorage.setItem('km.progress', JSON.stringify({ qlegacy: { r: 1, k: 2, t: Date.now() - 86400000 } })); window.beforeReload = true; true`);
+  await call('Page.reload');
+  await until(() => page('!window.beforeReload && document.readyState === "complete" && typeof StudyDB !== "undefined"'), 'reload');
   const legacy = await page(`(() => {
     StudyDB.init();
     const a = StudyDB.attemptsFor('qlegacy');
@@ -157,4 +171,5 @@ try {
 } finally {
   try { ws && ws.close(); } catch (e) {}
   try { proc.kill(); } catch (e) {}
+  await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200}).catch(()=>{});
 }

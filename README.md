@@ -1,6 +1,6 @@
 # 考研数学练习台
 
-考研数学练习台是一款 Android 离线刷题应用。v2.5.5 使用 PDF 重建的 146 套试卷，共 3,135 道题。学习记录保存在设备上。
+考研数学练习台是一款 Android 离线刷题应用。v2.5.6 使用 PDF 重建的 146 套试卷，共 3,135 道题。学习记录保存在设备上。
 
 ## 练习与复习
 
@@ -23,7 +23,9 @@
 
 本版按本地清单中的 586 份 PDF 重建。每对普通版和打印版只收录一次。146 份原题与对应的答案卷可配对，2000 年数学四只提供了答案卷和打印版，20 条解答单独保存在数据库中。早年试卷按大题结构编号，独立的填空、选择、判断按小题计数，解答题的子问随主问题保留。
 
-点题目或解答图片可放大，横向滑动查看长公式。检索文字来自 PDF，分数、根号、上下标和图形请以原卷图片为准。纯文字模型也有这一限制。知识点由关键词自动分类，可能有误。部分选择题原卷只提供答案。
+题干和解答按原卷坐标生成矢量图，点按可放大。中文正文尽量保留为文字，数学符号和图形使用原始轮廓。检索和纯文字模型使用从 PDF 提取的文字，公式结构可能不全。知识点由关键词自动分类，可能有误。部分选择题原卷只提供答案。
+
+导出 PDF 时按 A4 实测题目高度。短题尽量整题保留，长解析可在原卷行间空白处分页，续页标明出处。Word 同时嵌入 SVG 和兼容旧版阅读器的 PNG，公式保留原卷外观，不能逐项编辑。视觉模型继续使用 PNG。
 
 生成数据库需要含有“清单.csv”和原始目录结构的资料目录。使用 Python 3.11 或更新版本，输出文件名需尚未使用。
 
@@ -31,6 +33,18 @@
 python -m pip install PyMuPDF==1.26.7 Pillow
 python android/pdf_bank.py 'D:\path\考研数学真题PDF' 'D:\path\kaoyan_math_pdf.sqlite'
 python android/build_study_web.py dist/web/index.html --database 'D:\path\kaoyan_math_pdf.sqlite'
+~~~
+
+已有 v2.5.5 的 PDF 题库时，可以保留旧库，利用相同的原始 PDF 生成带矢量内容的新库。后续构建时将数据库路径指向新文件。旧库仍可构建，但仅含位图。
+
+~~~powershell
+python android/pdf_vectors.py 'D:\path\考研数学真题PDF' 'D:\path\kaoyan_math_pdf.sqlite' 'D:\path\kaoyan_math_print.sqlite'
+~~~
+
+在 Windows 上用 Edge 和支持 WebSocket 的 Node.js 运行全卷分页检查及界面回归测试。
+
+~~~powershell
+node android/test_study.mjs dist/web/index.html dist/test-results --check-print
 ~~~
 
 构建网页后请保留同目录的 bank 图片目录。数据库保存每份文件的 SHA-256、题目、解析、页码和裁剪位置。题库与原始资料的使用和分发权限需分别确认。

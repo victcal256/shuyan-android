@@ -1,9 +1,18 @@
-  /* v2.3.11 local study data store. One localStorage key keeps each commit atomic. */
+  /* Android commits to SQLite. Browser-only builds commit a single localStorage key. */
   var StudyDB = (function () {
     'use strict';
     var KEY = 'km.sdb.v1', BACKUP = 'km.sdb.backup.v1', SCHEMA = 1;
     var BOOT = 'b' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     var db = null, lastError = '', ready = false, nativeMode = false;
+    // Android indexes attempts.token in SQLite. The browser builds this index on demand.
+    var byToken = null;
+    function tokenIndex() {
+      if (!byToken) {
+        byToken = new Map();
+        db.attempts.forEach(function (a) { if (a.token) byToken.set(a.token, a); });
+      }
+      return byToken;
+    }
     var nativeApi = (typeof Native !== 'undefined' && Native && typeof Native.study === 'function') ? Native : null;
     function nativeCall(method, arg) {
       if (!nativeApi) return { ok: false, error: 'native study unavailable' };
@@ -15,24 +24,15 @@
     function nativeData(r) { return r && r.ok && r.data ? r.data : null; }
     function nativeStore(s) {
       return {
-        v: SCHEMA, created_at: now(), seq: 0,
+        v: SCHEMA, created_at: now(), seq: 0, statsRevision: 1,
         migration: { legacy: !!(s.migration && s.migration.legacy), count: Number(s.migration && s.migration.count) || 0, at: s.migration && s.migration.at },
-        qstats: s.qstats || {}, attempts: s.attempts || [], sessions: s.sessions || [], tokens: {},
+        qstats: s.qstats || {}, attempts: s.attempts || [], sessions: s.sessions || [],
         deletedAttempts: s.deletedAttempts || s.deleted_attempts || [], deletedSessions: s.deletedSessions || s.deleted_sessions || []
       };
     }
-    function nativeAdopt(candidate) {
-      db = candidate;
-      if (!db.tokens) db.tokens = {};
-      if (!db.migration) db.migration = { legacy: false, count: 0, at: null };
-      if (!migrateLegacy()) return false;
-      var imported = nativeCall('importLegacy', { store: db });
-      if (!imported.ok) return false;
-      var again = nativeCall('snapshot');
-      if (!again.ok || !again.data) return false;
-      db = nativeStore(again.data);
-      nativeMode = true; ready = true;
-      return true;
+    function hasHistory(store) {
+      return store.attempts.length || store.sessions.length || store.deletedAttempts.length ||
+        store.deletedSessions.length || store.migration.legacy;
     }
     function now() { return Date.now(); }
     function uid(prefix) {
@@ -43,14 +43,32 @@
     function readJson(k, d) { try { var v = readRaw(k); return v ? JSON.parse(v) : d; } catch (e) { return d; } }
     function blank() {
       return { v: SCHEMA, created_at: now(), seq: 0, migration: { legacy: false, count: 0, at: null },
-        qstats: {}, attempts: [], sessions: [], tokens: {}, deletedAttempts: [], deletedSessions: [] };
+        qstats: {}, attempts: [], sessions: [], deletedAttempts: [], deletedSessions: [] };
+    }
+    // Android has already committed the change. Coalesce only the fallback copy,
+    // especially when one answer also opens or finishes a session.
+    var mirrorTimer = null;
+    function flushMirror() {
+      if (mirrorTimer == null) return;
+      clearTimeout(mirrorTimer);
+      mirrorTimer = null;
+      if (nativeMode && db) {
+        try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {}
+      }
+    }
+    function scheduleMirror() {
+      if (typeof setTimeout !== 'function') return;
+      if (mirrorTimer == null) mirrorTimer = setTimeout(flushMirror, 400);
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') flushMirror();
+    }
+    if (nativeApi && typeof window.addEventListener === 'function') {
+      window.addEventListener('pagehide', flushMirror);
+      document.addEventListener('visibilitychange', function () {
+        if (document.visibilityState === 'hidden') flushMirror();
+      });
     }
     function persist() {
-      if (nativeMode) {
-        try { localStorage.setItem(KEY, JSON.stringify(db)); } catch (e) {}
-        lastError = '';
-        return true;
-      }
+      if (nativeMode) { scheduleMirror(); return true; }
       try { localStorage.setItem(KEY, JSON.stringify(db)); lastError = ''; return true; }
       catch (e) { lastError = e && e.message ? e.message : 'localStorage write failed'; return false; }
     }
@@ -83,10 +101,10 @@
             attempt_number: null, is_first: null, source: 'legacy', legacy: 1,
             created_at: now(), meta: {}
           });
-          db.qstats[qid] = { n: 0, nSince: 0, legacy: 1, first_at: null, first_correct: null };
           count++;
         });
       }
+      if (count) db.qstats = rebuildQstats(db.attempts);
       db.migration = { legacy: true, count: count, at: now() };
       return true;
     }
@@ -108,62 +126,70 @@
       });
       return changed;
     }
+    function readLocalStore() {
+      var raw = readRaw(KEY);
+      if (!raw) return null;
+      var local;
+      try { local = JSON.parse(raw); } catch (e) { local = null; }
+      if (!local || local.v !== SCHEMA || !Array.isArray(local.attempts) || !Array.isArray(local.sessions) ||
+          !local.qstats || typeof local.qstats !== 'object') {
+        try { localStorage.setItem('km.sdb.corrupt', raw.slice(0, 1024 * 1024)); } catch (e) {}
+        return null;
+      }
+      delete local.tokens; // Earlier builds persisted only the most recent 500 tokens.
+      if (!local.migration) local.migration = { legacy: false, count: 0 };
+      return Object.assign(blank(), local);
+    }
+    function initResult(ok) {
+      return { ok: ok, error: ok ? '' : lastError, migrated: db.migration.count };
+    }
     function init() {
-      if (ready) return { ok: true, error: '', migrated: db.migration.count };
+      if (ready) return initResult(true);
+      byToken = null;
+      var snapshot = null;
       if (nativeApi) {
         nativeCall('boot', { id: BOOT });
-        var snap = nativeCall('snapshot');
-        if (snap.ok && snap.data) {
-          if (snap.data.attempts && (snap.data.attempts.length || snap.data.sessions.length ||
-              (snap.data.migration && snap.data.migration.legacy))) {
-            db = nativeStore(snap.data);
-            nativeMode = true; ready = true;
-            return { ok: true, error: '', migrated: db.migration.count };
-          }
-          var localRaw = readRaw(KEY), local = null;
-          if (localRaw) { try { local = JSON.parse(localRaw); } catch (e) {} }
-          if (local && local.v === SCHEMA && local.attempts && local.sessions && local.qstats) {
-            if (nativeAdopt(local)) return { ok: true, error: '', migrated: db.migration.count };
-            db = local;
-            if (!db.tokens) db.tokens = {};
-            if (!db.migration) db.migration = { legacy: false, count: 0, at: null };
-            nativeMode = false; ready = true;
-            lastError = 'native import failed; using local storage';
-            return { ok: false, error: lastError, migrated: db.migration.count };
-          }
-          if (readJson('km.progress', null)) {
-            if (nativeAdopt(blank())) return { ok: true, error: '', migrated: db.migration.count };
-          }
-          db = blank(); nativeMode = true; ready = true;
-          return { ok: true, error: '', migrated: 0 };
+        snapshot = nativeData(nativeCall('snapshot'));
+      }
+      if (snapshot) {
+        db = nativeStore(snapshot);
+        if (hasHistory(db) || (!readRaw(KEY) && !readRaw('km.progress'))) {
+          nativeMode = ready = true;
+          return initResult(true);
         }
       }
-      var raw = readRaw(KEY), loaded = null;
-      if (raw) {
-        try { loaded = JSON.parse(raw); } catch (e) { lastError = 'corrupt study store'; }
+      // Prepare the browser store once, including any interrupted session, before adoption.
+      db = readLocalStore() || blank();
+      var dirty = markBootInterrupted() || !db.migration.legacy;
+      if (!db.statsRevision && db.migration.legacy) {
+        db.qstats = rebuildQstats(db.attempts);
+        dirty = true;
       }
-      if (loaded && loaded.v === SCHEMA && loaded.attempts && loaded.sessions && loaded.qstats) {
-        db = loaded;
-        if (!db.tokens) db.tokens = {};
-        if (!db.migration) db.migration = { legacy: false, count: 0, at: null };
-        var dirty = markBootInterrupted();
-        if (!migrateLegacy()) return { ok: false, error: lastError, migrated: 0 };
-        if (dirty || !raw || !db.migration.legacy) persist();
-        ready = true;
-        return { ok: true, error: '', migrated: db.migration.count };
+      db.statsRevision = 1;
+      if (!migrateLegacy()) return initResult(false);
+      if (snapshot) {
+        var imported = nativeCall('importLegacy', { store: db });
+        if (imported.ok) {
+          // The import is committed even if the following snapshot cannot be read.
+          var fresh = nativeData(nativeCall('snapshot'));
+          if (fresh) db = nativeStore(fresh);
+          nativeMode = ready = true;
+          scheduleMirror();
+          return initResult(true);
+        }
       }
-      if (raw) {
-        try { localStorage.setItem('km.sdb.corrupt', raw.slice(0, 1024 * 1024)); } catch (e) {}
-      }
-      db = blank();
-      if (!migrateLegacy()) return { ok: false, error: lastError, migrated: 0 };
-      if (!persist()) return { ok: false, error: lastError, migrated: 0 };
+      if (dirty && !persist()) return initResult(false);
       ready = true;
-      return { ok: true, error: '', migrated: db.migration.count };
+      if (snapshot) {
+        lastError = 'native import failed; using local storage';
+        return initResult(false);
+      }
+      return initResult(true);
     }
     function saveOrRollback(before) {
       if (persist()) return { ok: true, error: '' };
-      try { db = JSON.parse(before); } catch (e) { db = blank(); }
+      db = JSON.parse(before);
+      byToken = null;
       return { ok: false, error: lastError || 'study store write failed' };
     }
     function sessionById(id) {
@@ -172,6 +198,7 @@
     }
     function beginSession(opts) {
       init();
+      if (!ready) return { ok: false, error: lastError };
       opts = opts || {};
       if (nativeMode) {
         var nr = nativeCall('beginSession', {
@@ -184,103 +211,72 @@
         db.sessions.push(ns); persist();
         return { ok: true, session: ns, error: '' };
       }
+      var at = now();
       var s = {
         id: uid('s'), boot_id: BOOT, source: opts.source || 'custom', title: opts.title || '',
-        back: opts.back || '', started_at: now(), ended_at: null, duration_ms: 0,
+        back: opts.back || '', started_at: at, ended_at: null, duration_ms: 0,
         status: 'active', completed_question_count: Number(opts.completed) || 0,
-        last_active_at: now(), total_questions: Number(opts.total) || 0,
-        active_since: now(), legacy_results: Number(opts.legacyResults) || 0,
-        intervals: [{ start: now(), end: null }]
+        last_active_at: at, total_questions: Number(opts.total) || 0,
+        active_since: at, legacy_results: Number(opts.legacyResults) || 0,
+        intervals: [{ start: at, end: null }]
       };
       db.sessions.push(s);
       if (!persist()) { db.sessions.pop(); return { ok: false, session: null, error: lastError }; }
       return { ok: true, session: s, error: '' };
     }
-    function replaceSession(s) {
-      for (var i = 0; i < db.sessions.length; i++) if (db.sessions[i].id === s.id) { db.sessions[i] = s; return; }
-      db.sessions.push(s);
-    }
-    function pauseSession(id) {
+    function changeSession(method, id, fields) {
       init();
+      var index = db.sessions.findIndex(function (s) { return s.id === id; });
+      var old = db.sessions[index];
+      if (!ready || !old || (old.status !== 'active' && old.status !== 'paused')) return false;
+      if (method === 'pauseSession' && old.status !== 'active') return false;
+      if (method === 'resumeSession' && old.status !== 'paused') return false;
       if (nativeMode) {
-        var nr = nativeCall('pauseSession', { id: id });
-        var ns = nativeData(nr);
-        if (!ns) return false;
-        replaceSession(ns); persist(); return true;
+        var updated = nativeData(nativeCall(method, Object.assign({ id: id }, fields)));
+        if (!updated || updated.id !== id) return false;
+        db.sessions[index] = updated;
+        return persist();
       }
-      var s = sessionById(id);
-      if (!s || s.status !== 'active' || !s.active_since) return false;
-      var add = Math.max(0, now() - s.active_since);
-      if (!isFinite(add)) add = 0;
-      s.duration_ms = Number(s.duration_ms || 0) + add;
-      if (Array.isArray(s.intervals)) {
-        for (var ii = s.intervals.length - 1; ii >= 0; ii--) {
-          if (s.intervals[ii].end == null) { s.intervals[ii].end = now(); break; }
+      var at = now(), s = Object.assign({}, old, { last_active_at: at });
+      if (method === 'touchSession') {
+        if (typeof fields.completed === 'number') s.completed_question_count = fields.completed;
+      } else if (method === 'resumeSession') {
+        s.status = 'active';
+        s.active_since = at;
+        s.intervals = (old.intervals || []).concat({ start: at, end: null });
+      } else {
+        if (old.status === 'active' && old.active_since) {
+          s.duration_ms = (Number(old.duration_ms) || 0) + Math.max(0, at - old.active_since);
         }
+        s.intervals = (old.intervals || []).map(function (iv) {
+          return iv.end == null ? { start: iv.start, end: Math.max(iv.start, at) } : iv;
+        });
+        s.active_since = null;
+        s.status = fields.status || 'paused';
+        if (method === 'endSession') s.ended_at = at;
       }
-      s.active_since = null; s.status = 'paused'; s.last_active_at = now();
-      persist();
-      return true;
+      db.sessions[index] = s;
+      if (persist()) return true;
+      db.sessions[index] = old;
+      return false;
     }
-    function resumeSession(id) {
-      init();
-      if (nativeMode) {
-        var nr = nativeCall('resumeSession', { id: id });
-        var ns = nativeData(nr);
-        if (!ns) return false;
-        replaceSession(ns); persist(); return true;
+    function pauseSession(id) { return changeSession('pauseSession', id, {}); }
+    function resumeSession(id) { return changeSession('resumeSession', id, {}); }
+    function touchSession(id, completed) { return changeSession('touchSession', id, { completed: completed }); }
+    function endSession(id, status) { return changeSession('endSession', id, { status: status || 'completed' }); }
+
+    function appendAttempt(attempt, qs, completed) {
+      db.attempts.push(attempt);
+      if (qs) db.qstats[attempt.qid] = qs;
+      var session = attempt.session_id && sessionById(attempt.session_id);
+      if (session && session.status === 'active') {
+        if (typeof completed === 'number') session.completed_question_count = completed;
+        session.last_active_at = now();
       }
-      var s = sessionById(id);
-      if (!s || s.status !== 'paused') return false;
-      s.status = 'active'; s.active_since = now(); s.last_active_at = now();
-      if (!Array.isArray(s.intervals)) s.intervals = [];
-      s.intervals.push({ start: now(), end: null });
-      persist();
-      return true;
-    }
-    function touchSession(id, completed) {
-      init();
-      if (nativeMode) {
-        var nr = nativeCall('touchSession', { id: id, completed: typeof completed === 'number' ? completed : null });
-        var ns = nativeData(nr);
-        if (!ns) return false;
-        replaceSession(ns); persist(); return true;
-      }
-      var s = sessionById(id);
-      if (!s) return false;
-      if (typeof completed === 'number') s.completed_question_count = completed;
-      s.last_active_at = now();
-      if (s.status === 'completed' || s.status === 'interrupted' || s.status === 'cancelled') return true;
-      persist();
-      return true;
-    }
-    function endSession(id, status) {
-      init();
-      if (nativeMode) {
-        var nr = nativeCall('endSession', { id: id, status: status || 'completed' });
-        var ns = nativeData(nr);
-        if (!ns) return false;
-        replaceSession(ns); persist(); return true;
-      }
-      var s = sessionById(id);
-      if (!s) return false;
-      if (s.status === 'active' && s.active_since) {
-        s.duration_ms = Number(s.duration_ms || 0) + Math.max(0, now() - s.active_since);
-      }
-      if (Array.isArray(s.intervals)) {
-        for (var ii = s.intervals.length - 1; ii >= 0; ii--) {
-          if (s.intervals[ii].end == null) { s.intervals[ii].end = now(); break; }
-        }
-      }
-      s.active_since = null;
-      s.ended_at = now();
-      s.last_active_at = now();
-      s.status = status || 'completed';
-      persist();
-      return true;
     }
     function recordAttempt(payload) {
       init();
+      if (!ready) return { ok: false, error: lastError };
       payload = payload || {};
       var token = payload.token || ('t' + now().toString(36) + Math.random().toString(36).slice(2, 8));
       if (nativeMode) {
@@ -290,48 +286,36 @@
           started_at: payload.started_at == null ? null : payload.started_at,
           submitted_at: payload.submitted_at || now(),
           duration_ms: payload.duration_ms == null ? null : payload.duration_ms,
-          source: payload.source || 'custom', meta: payload.meta || {}, legacy: 0
+          completed: payload.completed, source: payload.source || 'custom', meta: payload.meta || {}, legacy: 0
         });
         if (!nr.ok) return { ok: false, duplicate: false, attempt: null, error: nr.error || 'native record failed' };
         var na = nativeData(nr);
-        if (!na) return { ok: false, duplicate: false, attempt: null, error: 'native record returned no attempt' };
-        if (!db.attempts.some(function (x) { return x.id === na.id; })) db.attempts.push(na);
-        db.tokens[token] = na.id;
-        db.qstats[na.qid] = nr.qstats || db.qstats[na.qid];
-        var tokKeys = Object.keys(db.tokens);
-        for (var ti = 0; ti < tokKeys.length - 500; ti++) delete db.tokens[tokKeys[ti]];
-        if (payload.session_id) {
-          var ns = sessionById(payload.session_id);
-          if (ns) {
-            if (typeof payload.completed === 'number') ns.completed_question_count = payload.completed;
-            ns.last_active_at = now();
-          }
-        }
+        if (!na || !na.id) return { ok: false, duplicate: false, attempt: null, error: 'native record returned no attempt' };
+        if (nr.duplicate && db.attempts.some(function (x) { return x.id === na.id; }))
+          return { ok: true, duplicate: true, attempt: na, error: '' };
+        appendAttempt(na, nr.qstats, payload.completed);
         persist();
         return { ok: true, duplicate: !!nr.duplicate, attempt: na, error: '' };
       }
-      if (db.tokens[token]) {
-        var old = db.attempts.filter(function (a) { return a.id === db.tokens[token]; })[0] || null;
+      var old = tokenIndex().get(token);
+      if (old) {
         return { ok: true, duplicate: true, attempt: old, error: '' };
       }
       var qid = payload.qid;
       if (!qid) return { ok: false, duplicate: false, attempt: null, error: 'missing qid' };
-      var before = JSON.stringify(db);
       var ts = Number(payload.submitted_at) || now();
-      var qs = db.qstats[qid] || { n: 0, nSince: 0, legacy: 0, first_at: null, first_correct: null };
-      var number = null, first = null;
-      if (qs.legacy) { qs.nSince = Number(qs.nSince || 0) + 1; }
-      else {
-        qs.n = Number(qs.n || 0) + 1;
-        number = qs.n;
-        first = number === 1;
-        if (first) { qs.first_at = ts; qs.first_correct = payload.is_correct ? 1 : 0; }
-      }
-      var duration = Number(payload.duration_ms);
+      var previous = db.qstats[qid];
+      var qs = Object.assign({ n: 0, nSince: 0, legacy: 0, first_at: null, first_correct: null }, previous);
+      // Legacy progress is a snapshot. It cannot tell us the original attempt number.
+      qs.n++;
+      qs.nSince++;
+      var number = qs.legacy ? null : qs.n, first = qs.legacy ? null : number === 1;
+      if (!qs.first_at || ts < qs.first_at) { qs.first_at = ts; qs.first_correct = payload.is_correct ? 1 : 0; }
+      var duration = payload.duration_ms == null ? null : Number(payload.duration_ms);
       if (!isFinite(duration) || duration < 0) duration = null;
       if (duration !== null && duration > 6 * 3600 * 1000) duration = 6 * 3600 * 1000;
       var submitted = ts;
-      var started = Number(payload.started_at);
+      var started = payload.started_at == null ? NaN : Number(payload.started_at);
       if (!isFinite(started) || started < 0 || started > submitted) started = duration !== null ? submitted - duration : null;
       var answer = payload.answer && typeof payload.answer === 'object' ? payload.answer : {};
       var attempt = {
@@ -345,20 +329,17 @@
         source: payload.source || 'custom', legacy: 0, created_at: now(),
         meta: payload.meta && typeof payload.meta === 'object' ? payload.meta : {}
       };
-      db.attempts.push(attempt);
-      db.qstats[qid] = qs;
-      db.tokens[token] = attempt.id;
-      var tokKeys = Object.keys(db.tokens);
-      for (var i = 0; i < tokKeys.length - 500; i++) delete db.tokens[tokKeys[i]];
-      if (payload.session_id) {
-        var s = sessionById(payload.session_id);
-        if (s) {
-          if (typeof payload.completed === 'number') s.completed_question_count = payload.completed;
-          s.last_active_at = now();
-        }
+      // Undo just this append on quota failure. Avoid serializing the entire history twice.
+      var session = attempt.session_id && sessionById(attempt.session_id);
+      var oldCompleted = session && session.completed_question_count, lastActive = session && session.last_active_at;
+      appendAttempt(attempt, qs, payload.completed);
+      if (!persist()) {
+        db.attempts.pop();
+        if (previous) db.qstats[qid] = previous; else delete db.qstats[qid];
+        if (session) { session.completed_question_count = oldCompleted; session.last_active_at = lastActive; }
+        return { ok: false, duplicate: false, attempt: null, error: lastError };
       }
-      var saved = saveOrRollback(before);
-      if (!saved.ok) return { ok: false, duplicate: false, attempt: null, error: saved.error };
+      byToken.set(token, attempt);
       return { ok: true, duplicate: false, attempt: attempt, error: '' };
     }
     function compareAttempts(a, b) {
@@ -370,18 +351,17 @@
       return db.attempts.filter(function (a) { return a.qid === qid; }).sort(compareAttempts);
     }
     function attemptTotals(visit) {
-      var totals = { total: 0, correct: 0, first: 0, firstCorrect: 0, legacy: 0, sessions: db.sessions.length };
+      var totals = { total: 0, correct: 0, first: 0, firstCorrect: 0, repeat: 0, legacy: 0, sessions: db.sessions.length };
       db.attempts.forEach(function (a) {
         if (a.legacy) { totals.legacy++; return; }
         totals.total++;
         if (a.is_correct) totals.correct++;
-        if (a.is_first === true) {
+        if (a.is_first === true || a.is_first === 1) {
           totals.first++;
           if (a.is_correct) totals.firstCorrect++;
-        }
+        } else if (a.is_first === false || a.is_first === 0) totals.repeat++;
         if (visit) visit(a);
       });
-      totals.repeat = totals.total - totals.first;
       return totals;
     }
     function stats() {
@@ -419,15 +399,36 @@
       });
       return sum;
     }
+    function dayBounds(at) {
+      var date = new Date(at);
+      var start = date.setHours(0, 0, 0, 0);
+      return { start: start, end: date.setDate(date.getDate() + 1) };
+    }
+    function submittedToday(a, day) {
+      return a.submitted_at >= day.start && a.submitted_at < day.end;
+    }
+    function today(at) {
+      init();
+      at = Number(at) || now();
+      var day = dayBounds(at);
+      var total = 0, durationMs = 0;
+      db.attempts.forEach(function (a) {
+        if (!a.legacy && submittedToday(a, day)) total++;
+      });
+      db.sessions.forEach(function (s) {
+        if (s.status !== 'cancelled') durationMs += sessionOverlapMs(s, day.start, day.end, at);
+      });
+      return { total: total, durationMs: durationMs };
+    }
     function overview(at) {
       init();
       at = Number(at) || now();
       var seen = new Set(), recent = [];
-      var day = new Date(at); day.setHours(0, 0, 0, 0);
-      var todayStart = day.getTime(), totalMs = 0, todayMs = 0, todayAttempts = 0, todaySessions = 0;
+      var day = dayBounds(at);
+      var totalMs = 0, todayMs = 0, todayAttempts = 0, todaySessions = 0;
       var totals = attemptTotals(function (a) {
         seen.add(a.qid);
-        if ((Number(a.submitted_at) || 0) >= todayStart) todayAttempts++;
+        if (submittedToday(a, day)) todayAttempts++;
         // Imported attempts may be out of order. Keep only the five newest.
         var i = recent.length;
         while (i && compareAttempts(a, recent[i - 1]) >= 0) i--;
@@ -441,7 +442,7 @@
         var todayPart = 0;
         sessionSpans(s, at).forEach(function (sp) {
           totalMs += sp[1] - sp[0];
-          todayPart += Math.max(0, sp[1] - Math.max(sp[0], todayStart));
+          todayPart += Math.max(0, sp[1] - Math.max(sp[0], day.start));
         });
         if (todayPart > 0) { todayMs += todayPart; todaySessions++; }
       });
@@ -458,12 +459,13 @@
     function restoreBackup() {
       var b = readJson(BACKUP, null);
       if (!b || !b.data) return { ok: false, error: 'no backup' };
+      flushMirror();
       Object.keys(b.data).forEach(function (k) {
         if (b.data[k] == null) localStorage.removeItem(k);
         else localStorage.setItem(k, b.data[k]);
       });
       try { localStorage.removeItem(KEY); } catch (e) {}
-      db = null; ready = false;
+      db = null; ready = false; nativeMode = false;
       return { ok: true, error: '' };
     }
     function getSession(id) { init(); return sessionById(id); }
@@ -477,44 +479,55 @@
         favorites: readJson('km.favs', []), favEvents: readJson('km.fav.events', []) };
     }
     function rebuildQstats(attempts) {
-      var out = {};
-      attempts.slice().sort(function (a, b) {
-        return (Number(a.submitted_at) || 0) - (Number(b.submitted_at) || 0) || String(a.id).localeCompare(String(b.id));
-      }).forEach(function (a) {
-        var q = out[a.qid] || (out[a.qid] = { n: 0, n_since: 0, legacy: 1, first_at: null, first_correct: null });
+      var out = Object.create(null), earliestId = Object.create(null);
+      attempts.forEach(function (a) {
+        var q = out[a.qid] || (out[a.qid] = { n: 0, nSince: 0, legacy: 0, first_at: null, first_correct: null });
         q.n++;
         if (!a.legacy) {
-          q.n_since++;
-          if (q.first_at == null) { q.first_at = a.submitted_at || null; q.first_correct = !!a.is_correct; }
-          q.legacy = 0;
-        }
+          q.nSince++;
+          var time = Number(a.submitted_at);
+          if (time > 0 && (q.first_at == null || time < q.first_at ||
+              (time === q.first_at && String(a.id) < earliestId[a.qid]))) {
+            q.first_at = time;
+            q.first_correct = a.is_correct ? 1 : 0;
+            earliestId[a.qid] = String(a.id);
+          }
+        } else q.legacy = 1;
       });
       return out;
     }
     function deleteAttempt(id) {
       init();
+      if (!ready) return { ok: false, error: lastError };
       if (nativeMode) {
         var nr = nativeCall('deleteAttempt', { id: id });
         if (!nr.ok) return nr;
         var ns = nativeCall('snapshot');
         if (!ns.ok || !ns.data) return { ok: false, error: '删除后读取失败' };
         db = nativeStore(ns.data);
+        scheduleMirror();
         return { ok: true };
       }
-      var a = null, i;
-      for (i = 0; i < db.attempts.length; i++) if (db.attempts[i].id === id) { a = db.attempts[i]; break; }
-      if (!a) return { ok: false, error: 'attempt not found' };
+      var i = db.attempts.findIndex(function (a) { return a.id === id; });
+      if (i < 0) return { ok: false, error: 'attempt not found' };
       var before = JSON.stringify(db);
+      var removed = db.attempts.splice(i, 1)[0];
+      if (removed.token && byToken) byToken.delete(removed.token);
       db.deletedAttempts = db.deletedAttempts || [];
       db.deletedAttempts.push({ id: id, at: now() });
-      db.attempts = db.attempts.filter(function (x) { return x.id !== id; });
-      db.qstats = rebuildQstats(db.attempts);
+      var remaining = db.attempts.filter(function (a) { return a.qid === removed.qid; });
+      if (remaining.length) db.qstats[removed.qid] = rebuildQstats(remaining)[removed.qid];
+      else delete db.qstats[removed.qid];
       var saved = saveOrRollback(before);
       return saved.ok ? { ok: true } : { ok: false, error: saved.error };
     }
     function importBundle(bundle) {
       init();
-      if (!bundle || Number(bundle.v) !== 2 || !Array.isArray(bundle.attempts)) {
+      if (!ready) return { ok: false, error: lastError };
+      if (!bundle || Number(bundle.v) !== 2 || !Array.isArray(bundle.attempts) ||
+          ['sessions','deleted_attempts','deleted_sessions','favorites'].some(function (key) {
+            return bundle[key] != null && !Array.isArray(bundle[key]);
+          })) {
         return { ok: false, error: '同步文件不是 v2 格式' };
       }
       if (nativeMode) {
@@ -523,22 +536,33 @@
         var snap = nativeCall('snapshot');
         if (!snap.ok || !snap.data) return { ok: false, error: '导入后读取失败' };
         db = nativeStore(snap.data);
-        return { ok: true, added: Number(r.attempts) || 0 };
+        scheduleMirror();
+        return finishImport(bundle, Number((r.data || r).attempts) || 0);
       }
       var before = JSON.stringify(db);
-      var dels = {}, dsess = {};
-      (db.deletedAttempts || []).concat(bundle.deleted_attempts || []).forEach(function (d) { if (d && d.id) dels[d.id] = d; });
-      (db.deletedSessions || []).concat(bundle.deleted_sessions || []).forEach(function (d) { if (d && d.id) dsess[d.id] = d; });
+      function deletionIndex(existing, incoming) {
+        var index = Object.create(null);
+        (existing || []).concat(incoming || []).forEach(function (d) {
+          if (typeof d === 'string') d = { id: d, at: now() };
+          if (d && d.id && !index[d.id]) index[d.id] = d;
+        });
+        return index;
+      }
+      var dels = deletionIndex(db.deletedAttempts, bundle.deleted_attempts);
+      var dsess = deletionIndex(db.deletedSessions, bundle.deleted_sessions);
       db.deletedAttempts = Object.keys(dels).map(function (k) { return dels[k]; });
       db.deletedSessions = Object.keys(dsess).map(function (k) { return dsess[k]; });
-      var seenA = {}, seenS = {};
+      var seenA = Object.create(null), seenS = Object.create(null);
+      byToken = null;
       db.attempts = db.attempts.filter(function (a) { return !dels[a.id]; });
       db.sessions = db.sessions.filter(function (x) { return !dsess[x.id]; });
       db.attempts.forEach(function (a) { seenA[a.id] = 1; });
       db.sessions.forEach(function (s) { seenS[s.id] = 1; });
-      var added = 0;
+      var added = 0, tokens = tokenIndex();
       bundle.attempts.forEach(function (a) {
         if (!a || !a.id || seenA[a.id] || dels[a.id] || !a.qid) return;
+        if (a.token && tokens.has(a.token)) return;
+        if (a.token) tokens.set(a.token, a);
         seenA[a.id] = 1; db.attempts.push(a); added++;
       });
       (bundle.sessions || []).forEach(function (s) {
@@ -546,15 +570,21 @@
         seenS[s.id] = 1; db.sessions.push(s);
       });
       db.qstats = rebuildQstats(db.attempts);
-      if (Array.isArray(bundle.favorites)) {
-        var fav = readJson('km.favs', []);
-        var fs = {};
-        fav.forEach(function (x) { fs[x] = 1; });
-        bundle.favorites.forEach(function (x) { if (x && !fs[x]) { fs[x] = 1; fav.push(x); } });
-        localStorage.setItem('km.favs', JSON.stringify(fav));
-      }
       var saved = saveOrRollback(before);
-      if (!saved.ok) return { ok: false, error: saved.error || '写入失败' };
+      if (!saved.ok) return saved;
+      return finishImport(bundle, added);
+    }
+    function finishImport(bundle, added) {
+      // Both backends store favourites separately. Never overwrite the attempt result on failure.
+      if (bundle.favorites && bundle.favorites.length) {
+        var merged = new Set(readJson('km.favs', [])), size = merged.size;
+        bundle.favorites.forEach(function (id) { if (typeof id === 'string' && id) merged.add(id); });
+        if (merged.size > size) {
+          try { localStorage.setItem('km.favs', JSON.stringify(Array.from(merged))); }
+          catch (e) { return { ok: false, added: added, error: '记录已合并，收藏保存失败，请重试。' }; }
+          if (typeof favorites !== 'undefined') favorites = merged;
+        }
+      }
       return { ok: true, added: added };
     }
     return {
@@ -562,155 +592,10 @@
       touchSession: touchSession, endSession: endSession, recordAttempt: recordAttempt,
       attemptsFor: attemptsFor, attemptList: attemptList, sessionList: sessionList, sessionSpans: sessionSpans, sessionOverlapMs: sessionOverlapMs,
       exportBundle: exportBundle, importBundle: importBundle, deleteAttempt: deleteAttempt,
-      stats: stats, overview: overview, restoreBackup: restoreBackup, getSession: getSession,
+      stats: stats, today: today, overview: overview, restoreBackup: restoreBackup, getSession: getSession,
       keys: { main: KEY, backup: BACKUP },
       get boot() { return BOOT; }, get error() { return lastError; }
     };
   })();
 
-  /* Learning overview and statistics */
-  function studyDataPct(part, total) { return total ? Math.round(part * 100 / total) + '%' : '—'; }
-  function studyDataTime(ms) {
-    var seconds = Math.floor(Math.max(0, Number(ms) || 0) / 1000);
-    if (seconds < 60) return seconds + ' 秒';
-    var m = Math.floor(seconds / 60);
-    if (m < 60) return m + ' 分 ' + (seconds % 60) + ' 秒';
-    return Math.floor(m / 60) + ' 小时 ' + (m % 60) + ' 分';
-  }
-  function studyDataWhen(at) {
-    if (!at) return '时间未知';
-    var d = new Date(Number(at)), p = function (n) { return (n < 10 ? '0' : '') + n; };
-    return p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
-  }
-  function studyDataQuestion(qid) {
-    try {
-      var it = parseQid(qid), p = paperById(it.pid), q = paperData(it.pid).q[it.qi];
-      return { text: questionSource(p.name, q.n), hash: '#/q/' + it.pid + '/' + it.qi };
-    } catch (e) { return { text: qid, hash: '' }; }
-  }
-  var studyDataSources = { paper: '整卷', chapter: '章节', topic: '知识点', random: '随机', wrong: '错题本', favs: '收藏', search: '搜索', custom: '自定义' };
-  function studyOverviewHTML() {
-    var ov;
-    try { ov = StudyDB.overview(); } catch (e) { return ''; }
-    var h = '<div class="sec-title study-title" data-go="#/stats/7"><span>学习数据</span><span class="study-more">查看统计 ›</span></div><div class="card study-data">';
-    if (!ov.total && !ov.totalMs) {
-      h += '<p class="study-data-empty">暂无作答记录</p>';
-    } else {
-      h += '<div class="study-kpis">' +
-        '<div class="study-kpi"><b>' + ov.total + '</b><span>作答次数</span><small>今日 +' + ov.todayAttempts + '</small></div>' +
-        '<div class="study-kpi"><b>' + studyDataTime(ov.totalMs) + '</b><span>有效学习</span><small>今日 ' + studyDataTime(ov.todayMs) + '</small></div>' +
-        '</div>';
-      h += '<p class="study-data-note">覆盖 ' + ov.questions + ' 道题 · ' + ov.sessions + ' 次练习' +
-        (ov.todaySessions ? ' · 今日 ' + ov.todaySessions + ' 次' : '') + '</p>';
-      if (ov.recent.length) {
-        h += '<div class="study-recent-title">最近作答</div>';
-        ov.recent.forEach(function (a) {
-          var q = studyDataQuestion(a.qid), src = studyDataSources[a.source] || a.source || '';
-          h += '<div class="study-recent' + (q.hash ? ' tap' : '') + '"' + (q.hash ? ' data-go="' + q.hash + '"' : '') + '>' +
-            '<span class="study-recent-mark ' + (a.ok ? 'ok' : 'bad') + '">' + (a.ok ? '✓' : '✗') + '</span>' +
-            '<div class="study-recent-main"><b>' + esc(q.text) + '</b><small>' + studyDataWhen(a.at) + (src ? ' · ' + esc(src) : '') +
-            (a.number > 1 ? ' · 第 ' + a.number + ' 次' : '') + (a.duration != null ? ' · ' + studyDataTime(a.duration) : '') + '</small></div>' +
-            (a.legacy ? '' : '<button class="study-del" data-act="study-del" data-id="' + esc(a.id) + '" aria-label="删除这条作答">×</button>') +
-            '<span class="study-recent-arrow">›</span></div>';
-        });
-      }
-    }
-    return h + '</div>';
-  }
-
-  var statView = { period: '7', from: '', to: '', chart: 'accuracy' };
-
-  function statOptions() {
-    var period = statView.period;
-    if (period === 'custom') {
-      if (!statView.from || !statView.to || statView.from > statView.to) return { period: '7', bucket: 'day' };
-      var days = Math.round((Date.parse(statView.to) - Date.parse(statView.from)) / 86400000) + 1;
-      return { bucket: days <= 7 ? 'day' : days <= 60 ? 'week' : 'month', from: statView.from, to: statView.to };
-    }
-    return { period: period, bucket: period === 'all' ? 'month' : period === '30' ? 'week' : 'day' };
-  }
-
-  function studyStatsHTML(period) {
-    var labels = [['7', '近 7 天'], ['30', '近 30 天'], ['all', '全部'], ['custom', '自定义']];
-    if (labels.some(function (p) { return p[0] === period; })) statView.period = period;
-    period = statView.period;
-    var opts = statOptions(), report = StudyStats.report(opts), k = report.kpis;
-    var h = topbar('学习统计', '', statsParent) + '<main class="main stat-page">';
-    h += '<div class="stat-range"><div class="stat-seg stat-period" role="group" aria-label="统计范围">' + labels.map(function (p) {
-      var selected = p[0] === period;
-      return '<button type="button" data-act="stat-period" data-v="' + p[0] + '" aria-pressed="' + selected +
-        '"' + (selected ? ' class="on"' : '') + '>' + p[1] + '</button>';
-    }).join('') + '</div><button type="button" class="btn stat-export" data-act="stat-csv">导出 CSV</button></div>';
-    if (period === 'custom') {
-      h += '<div class="stat-dates"><label>开始日期<input type="date" data-act="stat-from" value="' + esc(statView.from) + '"></label>' +
-        '<label>结束日期<input type="date" data-act="stat-to" value="' + esc(statView.to) + '"></label></div>';
-      if (!opts.from) h += '<p class="stat-note">' + (statView.from && statView.to ?
-        '开始日期晚于结束日期。当前显示近 7 天。' : '请选择起止日期。当前显示近 7 天。') + '</p>';
-    }
-
-    var metrics = [
-      ['target', '正确率', studyDataPct(k.correct, k.total), k.total ? '答对 ' + k.correct + ' / ' + k.total + ' 次' : '暂无作答'],
-      ['papers', '已练题目', k.questions + ' 题', '按题目去重'],
-      ['time', '有效学习', studyDataTime(k.durationMs), '累计练习时长']
-    ];
-    h += '<div class="stat-grid">' + metrics.map(function (m) {
-      return '<div class="stat-kpi"><span class="i">' + studioIcon(m[0]) + '</span><div><span>' + m[1] +
-        '</span><b>' + m[2] + '</b><small>' + m[3] + '</small></div></div>';
-    }).join('') + '</div>';
-
-    var accuracy = statView.chart !== 'count', step = { day: '按日', week: '按周', month: '按月' }[report.bucket];
-    h += '<section class="stat-block"><header class="stat-heading"><span class="i">' + studioIcon('chart') +
-      '</span><div><h2>练习趋势</h2><p>' + step + '统计</p></div></header>' +
-      '<div class="stat-chart-switch" role="group" aria-label="趋势指标">' + [['accuracy', '正确率'], ['count', '作答次数']].map(function (m) {
-        var selected = statView.chart === m[0];
-        return '<button type="button" data-act="stat-chart" data-v="' + m[0] + '" aria-pressed="' + selected +
-          '">' + m[1] + '</button>';
-      }).join('') + '</div>';
-    if (k.total) {
-      var bars = report.buckets.slice(-12), peak = 100, suffix = accuracy ? '%' : '';
-      if (!accuracy) {
-        var max = Math.max.apply(null, bars.map(function (b) { return b.total; }));
-        peak = Math.max(2, Math.ceil(max / 2) * 2);
-      }
-      h += '<div class="stat-chart"><div class="stat-axis" aria-hidden="true"><span>' + peak + suffix +
-        '</span><span>' + peak / 2 + suffix + '</span><span>0' + suffix + '</span></div>' +
-        '<div class="stat-bars" role="list" aria-label="' + (accuracy ? '正确率' : '作答次数') +
-        '" style="--bar-count:' + bars.length + '">';
-      var selected = bars.length - 1, detail = '';
-      while (selected > 0 && !bars[selected].total) selected--;
-      bars.forEach(function (b, i) {
-        var d = new Date(b.from);
-        var label = report.bucket === 'month' ? String(d.getFullYear()).slice(2) + '/' + (d.getMonth() + 1) :
-          (d.getMonth() + 1) + '/' + d.getDate();
-        var value = accuracy ? (b.total ? Math.round(b.accuracy * 100) : null) : b.total;
-        var display = value === null ? '—' : value + suffix;
-        var description = b.key + (report.bucket === 'day' ? '' : ' 起') + ' · ' +
-          (b.total ? '作答 ' + b.total + ' 次，答对 ' + b.correct + ' 次' : '暂无作答');
-        if (i === selected) detail = description;
-        h += '<div class="stat-bar-col" role="listitem"><button type="button" data-act="stat-bar" aria-pressed="' +
-          (i === selected) + '" aria-label="' + description + '">' +
-          '<span class="stat-bar-track"><span' + (value ? ' class="filled"' : '') + ' style="--bar-height:' + (value || 0) * 100 / peak + '%"><b>' +
-          display + '</b></span></span><small>' + label + '</small></button></div>';
-      });
-      h += '</div></div><p class="stat-detail" aria-live="polite">' + detail + '</p>';
-      if (bars.length < report.buckets.length) h += '<p class="stat-note">图中显示最近 12 个时段。</p>';
-    } else h += '<p class="stat-empty">这段时间还没有作答。</p>';
-    h += '</section>';
-    var subjects = Object.keys(report.subjects).sort(function (a, b) { return report.subjects[b] - report.subjects[a]; });
-    if (subjects.length) {
-      h += '<section class="stat-block subject-review"><h2>练习分布</h2>';
-      subjects.forEach(function (subject) {
-        var count = report.subjects[subject];
-        var link = META.tagTree[subject] ? '#/sec/' + encodeURIComponent(subject) : '';
-        var row = '<b>' + esc(TRACK_NAME[subject] || subject) + '</b><span class="meter"><i style="width:' +
-          count * 100 / k.questions + '%"></i></span><span>' + count + ' 题</span>';
-        h += link ? '<a href="' + link + '" data-go="' + link + '">' + row + studioIcon('arrow') + '</a>' : '<div>' + row + '</div>';
-      });
-      h += '</section>';
-    }
-    if (report.unknown.legacy || report.unknown.missingSubmittedAt) {
-      h += '<p class="stat-note">统计范围按正式作答的提交日期计算。早期记录和无提交时间的记录未纳入。</p>';
-    }
-    return h + '</main>' + navbar('me');
-  }
   try { window.StudyDB = StudyDB; } catch (e) {}

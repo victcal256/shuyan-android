@@ -28,14 +28,28 @@ def compile_bank(path, output, verify):
                     legacyTags={compact(['高等数学','一元积分学']):['高等数学','一元函数积分学']})
         payloads, index, images = {}, [], set()
 
-        def fragments(cuts, label):
+        vector = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vectors'").fetchone()
+        cuts = dict(db.execute('SELECT filename,cuts FROM vectors')) if vector else {}
+        if vector:
+            meta['vector'] = True
+
+        def fragments(pages, label):
             parts = []
-            for filename,w,h,page in json.loads(cuts):
+            for filename,w,h,page in pages:
                 if not re.fullmatch(r'[0-9]{4}-math(?:[1-5]|mba)(?:-answers)?-\d+-\d+\.png',filename):
                     raise ValueError(filename)
                 images.add(filename)
+                extra = ''
+                if vector:
+                    positions = json.loads(cuts[filename])
+                    if positions != sorted(set(positions)) or any(type(v) != int or not 0 < v < h for v in positions):
+                        raise ValueError('Invalid print breaks: '+filename)
+                    if positions:
+                        extra = 'data-cuts="'+','.join(map(str,positions))+'" '
+                    filename = filename[:-4]+'.svg'
+                    images.add(filename)
                 parts.append(f'<p class="pdf-part"><img class="pdf-fragment" src="bank/{filename}" '
-                             f'width="{int(w)}" height="{int(h)}" style="width:{w/33.6:.2f}em" '
+                             f'{extra}width="{int(w)}" height="{int(h)}" style="width:{w/33.6:.2f}em" '
                              f'alt="{label} · 原卷第 {int(page)} 页" role="button" tabindex="0"></p>')
             return ''.join(parts)
 
@@ -56,11 +70,14 @@ def compile_bank(path, output, verify):
                 text,section,answer = r['stem_text'],r['section'],r['answer']
                 if (section=='选择题') != bool(re.fullmatch('[A-D]',answer)) or (answer and answer not in list('ABCD')):
                     raise ValueError('Invalid answer')
-                index.append([pi,qi,''.join((text+''.join(labels)).split()).replace('、',''),text[:120]])
-                stem = fragments(r['stem_pages'],'题目')
-                sol = fragments(r['solution_pages'],'解答')
+                pages = json.loads(r['stem_pages'])
+                stem = fragments(pages,'题目')
+                sol = fragments(json.loads(r['solution_pages']),'解答')
                 if not stem or not (sol or answer):
                     raise ValueError('Missing content')
+                # Use the validated first image directly in search, without inflating a paper.
+                index.append([pi, qi, ''.join((text+''.join(labels)).split()).replace('、',''),
+                              text[:120], [pages[0][0][:-4]+'.svg', *pages[0][1:3]] if vector else pages[0][:3]])
                 if answer:
                     sol = f'<p class="correct-answer-text">参考答案：{answer}</p>'+sol
                 questions.append(dict(n=str(qi+1),s=section,t=section.removesuffix('题'),pdf=True,
@@ -69,7 +86,12 @@ def compile_bank(path, output, verify):
             if len(questions)!=p['question_count']:
                 raise ValueError(pid)
             payloads['pb-'+pid] = blob(dict(name=p['name'],q=questions))
-        rows = db.execute('SELECT filename,png FROM images')
+        def assets():
+            yield from db.execute('SELECT filename,png FROM images')
+            if vector:
+                for name,data in db.execute('SELECT filename,svg_gz FROM vectors'):
+                    yield name[:-4]+'.svg', gzip.decompress(data)
+        rows = assets()
         if verify:
             with ZipFile(output) as archive:
                 actual = {x[12:] for x in archive.namelist() if x.startswith('assets/bank/')}

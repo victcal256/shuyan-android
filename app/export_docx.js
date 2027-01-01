@@ -219,11 +219,14 @@
       }
       return null;
     }
-    function drawing(name, rid, id, cx, cy, alt) {
+    function drawing(name, rid, id, cx, cy, alt, svgRid) {
+      var extension = svgRid ? '<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}">' +
+        '<asvg:svgBlip xmlns:asvg="http://schemas.microsoft.com/office/drawing/2016/SVG/main" r:embed="' +
+        svgRid + '"/></a:ext></a:extLst>' : '';
       var size = ' cx="' + cx + '" cy="' + cy + '"', props = ' name="' + xml(name) + '" descr="' + xml(alt) + '"';
       return '<w:r><w:drawing><wp:inline><wp:extent' + size + '/><wp:docPr id="' + id + '"' + props + '/>' +
         '<a:graphic><a:graphicData uri="' + drawNS + 'picture"><pic:pic><pic:nvPicPr><pic:cNvPr id="0"' + props + '/><pic:cNvPicPr/>' +
-        '</pic:nvPicPr><pic:blipFill><a:blip r:embed="' + rid + '"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
+        '</pic:nvPicPr><pic:blipFill><a:blip r:embed="' + rid + '">' + extension + '</a:blip><a:stretch><a:fillRect/></a:stretch></pic:blipFill>' +
         '<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext' + size + '/></a:xfrm><a:prstGeom prst="rect"><a:avLst/>' +
         '</a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>';
     }
@@ -242,14 +245,20 @@
           try { size = dimensions(type, atob(uri[2])); } catch (e) { return ''; }
           if (!size || !size[0] || !size[1]) return '';
           var index = media.length + 1, name = 'image' + index + '.' + imageTypes[type];
-          var scale = Math.min(1, 600 / size[0], 560 / size[1]);
+          var scale = has(node, 'pdf-fragment') ? Math.min(15 / 33.6, 646 / size[0], 800 / size[1]) :
+            Math.min(1, 600 / size[0], 560 / size[1]);
           found = { name:name, rid:'rIdImg' + index, cx:Math.round(size[0] * scale * 9525), cy:Math.round(size[1] * scale * 9525) };
           bySource.set(src, found);
           // Zero-based media[i] -> document.xml.rels rIdImg${i+1}; Target media/${name}.
           // ZIP word/media/${name}; `type` is the image MIME type; `data` is bare base64.
           media.push({name:name, type:'image/' + type, data:uri[2]});
+          var svg = node.getAttribute('data-svg');
+          if (svg && has(node, 'pdf-fragment') && /^[A-Za-z0-9+/]+={0,2}$/.test(svg)) {
+            found.svgRid = 'rIdImg' + (index + 1);
+            media.push({name:'image' + index + '.svg', type:'image/svg+xml', data:svg});
+          }
         }
-        return drawing(found.name, found.rid, ++picId, Math.max(1, found.cx), Math.max(1, found.cy), alt);
+        return drawing(found.name, found.rid, ++picId, Math.max(1, found.cx), Math.max(1, found.cy), alt, found.svgRid);
       }
       function addContent(value, prefix, isHTML) {
         var runs = [], space = false, hasContent = false;
@@ -338,7 +347,7 @@
         return hasContent;
       }
 
-      body.push(para(run(title, fonts + '<w:b/><w:sz w:val="36"/>'), '<w:spacing w:after="280"/>' + centered));
+      body.push(para(run(title, fonts + '<w:b/><w:sz w:val="36"/>'), '<w:keepNext/><w:spacing w:after="200"/>' + centered));
       (rows || []).forEach(function (row) {
         var q = row.q || {}, heading = row.label || '';
         if (q.s) heading += (heading ? ' · ' : '') + q.s;
@@ -349,9 +358,16 @@
         }
         if (part !== 'questions') {
           var answer = q.a == null ? '' : String(q.a).trim();
+          if (q.pdf) {
+            var detail = kmPdfSolution(q);
+            var label = answer ? '答案 ' + answer : '解析';
+            body.push(para(run(label, '<w:b/>'), (detail ? '<w:keepNext/>' : '') + '<w:spacing w:before="80" w:after="60"/>'));
+            if (detail) addContent(detail, '', true);
+            return;
+          }
           var choice = (q.o || []).some(function(o){return o.k === answer;});
           // Non-choice q.a can be a flattened fraction. Keep the formatted answer in q.x.
-          if (!q.pdf && answer && (choice || !q.x)) addContent(answer, '答案:', false);
+          if (answer && (choice || !q.x)) addContent(answer, '答案:', false);
           if (q.x && String(q.x).trim()) addContent(q.x, '解析:', true);
           else body.push(para(run('暂无解析')));
         }

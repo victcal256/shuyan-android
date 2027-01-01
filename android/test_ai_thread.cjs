@@ -1,0 +1,44 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const source = fs.readFileSync(path.join(__dirname,'../app/ai_thread.js'),'utf8');
+const thread = vm.runInNewContext(source + '\naiThread');
+const chat = {turns:[], draft:[], branch:null, target:null};
+
+function add(id, parent) {
+  chat.draft = parent ? [{uid:parent, quote:'片段'}, id] : [id];
+  const turn = thread.newTurn(chat, id, chat.draft);
+  Object.assign(turn, {uid:id, state:'done', answer:'答复', folded:false});
+  thread.append(chat,turn);
+  return turn;
+}
+const history = turn => Array.from(thread.history(chat,turn), t=>t.uid);
+const first = add('A'), branch = add('B','A'), inner = add('C','B');
+const main = add('D'), sibling = add('E','A');
+assert.deepEqual(history(sibling),['A']);
+assert.deepEqual(history(main),['A']);
+assert.deepEqual(history(inner),['A','B']);
+thread.fold(chat.turns,branch,true);
+assert(inner.folded && !sibling.folded && !first.folded);
+thread.fold(chat.turns,branch,false);
+assert(inner.folded);
+thread.fold(chat.turns,branch,true);
+const child = add('F','C');
+assert(!inner.folded && !branch.folded);
+assert.deepEqual(history(child),['A','B','C']);
+assert.equal(thread.newTurn(chat,'继续').parent,'F');
+const parts = [{uid:'B',quote:'甲'}, '为什么', {uid:'E',quote:'乙'}, '？'];
+const comparison = thread.newTurn(chat,thread.typed(parts),parts);
+assert.equal(comparison.parent,'D');
+assert.equal(thread.quoteLength(parts),2);
+assert.match(thread.query(comparison),/甲[^]*为什么[^]*乙[^]*？/);
+chat.branch=false;
+assert.equal(thread.newTurn(chat,'主线',parts).parent,null);
+chat.branch=null;
+for (let i=0; i<43; i++) add('q'+i);
+assert.equal(chat.turns.length,48);
+assert.equal(branch.parent,null);
+assert.deepEqual(history(chat.turns.at(-1)),Array.from({length:7},(_,i)=>'q'+(i+35)));
+assert.deepEqual(history(child),['B','C']);
+console.log('PASS: branch isolation, fold/reveal, quote order, continuation and history limits');

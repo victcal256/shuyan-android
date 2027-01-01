@@ -109,6 +109,7 @@ final class NotebookExport {
                 final WebView view=new WebView(activity);
                 synchronized(NotebookExport.this){printing=view;}
                 view.getSettings().setJavaScriptEnabled(false);
+                view.getSettings().setTextZoom(100);
                 view.getSettings().setAllowFileAccess(false);
                 view.getSettings().setAllowContentAccess(false);
                 view.getSettings().setBlockNetworkLoads(true);

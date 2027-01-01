@@ -9,12 +9,12 @@ import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import java.util.HashMap;
+import java.util.HashSet;
 
 /**
- * Native SQLite study store. M1 foundation: one database, explicit transactions,
- * stable IDs and idempotent attempt tokens. The JS side still keeps a cache while
- * the repository adapter is being switched over; this class is the durable source
- * once that switch lands.
+ * Durable study records. The WebView reads a snapshot at startup and applies
+ * changes returned by the native bridge to its in-memory copy.
  */
 final class StudyStore {
     private static final String TAG = "StudyStore";
@@ -33,12 +33,10 @@ final class StudyStore {
         synchronized (LOCK) {
             try {
                 SQLiteDatabase db = helper.getWritableDatabase();
-                ensureMeta(db);
                 if ("snapshot".equals(method)) return ok(snapshot(db));
                 if ("beginSession".equals(method)) return beginSession(db, json(arg));
-                if ("pauseSession".equals(method)) return pauseSession(db, idArg(arg));
-                if ("resumeSession".equals(method)) return resumeSession(db, idArg(arg));
-                if ("endSession".equals(method)) return endSession(db, json(arg));
+                if ("pauseSession".equals(method) || "resumeSession".equals(method) || "endSession".equals(method))
+                    return changeSession(db, method, json(arg));
                 if ("touchSession".equals(method)) return touchSession(db, json(arg));
                 if ("boot".equals(method)) return boot(db, idArg(arg));
                 if ("recordAttempt".equals(method)) return recordAttempt(db, json(arg));
@@ -48,7 +46,7 @@ final class StudyStore {
                 if ("sessionList".equals(method)) return sessionList(db, json(arg));
                 if ("stats".equals(method)) return stats(db);
                 if ("importLegacy".equals(method)) return importLegacy(db, json(arg));
-                if ("importBundle".equals(method)) return importBundle(db, json(arg));
+                if ("importBundle".equals(method)) return mergeRecords(db, json(arg));
                 if ("reset".equals(method)) return reset(db);
                 return fail("unknown method");
             } catch (Throwable t) {
@@ -105,9 +103,19 @@ final class StudyStore {
             db.execSQL("CREATE INDEX idx_attempts_qid ON attempts(qid, submitted_at)");
             db.execSQL("CREATE INDEX idx_attempts_session ON attempts(session_id)");
             db.execSQL("CREATE INDEX idx_intervals_session ON active_intervals(session_id)");
-            db.execSQL("INSERT INTO meta(k,v) VALUES('schema','1')");
-            db.execSQL("INSERT INTO meta(k,v) VALUES('migrated','0')");
-            db.execSQL("INSERT INTO meta(k,v) VALUES('boot','')");
+        }
+        @Override public void onOpen(SQLiteDatabase db) {
+            super.onOpen(db);
+            ensureMeta(db);
+            // Only derived counts change. Keep the original submissions and grades intact.
+            if (!"1".equals(meta(db, "stats_revision"))) {
+                db.beginTransaction();
+                try {
+                    rebuildQuestionStats(db, null);
+                    setMeta(db, "stats_revision", "1");
+                    db.setTransactionSuccessful();
+                } finally { db.endTransaction(); }
+            }
         }
         @Override public void onUpgrade(SQLiteDatabase db, int oldV, int newV) {
             // M1 keeps the first schema; later versions use explicit migrations.
@@ -140,24 +148,15 @@ final class StudyStore {
             while (c.moveToNext()) attempts.put(attemptJson(c));
         } finally { c.close(); }
         out.put("attempts", attempts);
-        JSONArray sessions = new JSONArray();
-        Cursor s = db.rawQuery("SELECT * FROM sessions ORDER BY started_at, id", null);
-        try {
-            while (s.moveToNext()) sessions.put(sessionJson(db, s));
-        } finally { s.close(); }
-        out.put("sessions", sessions);
+        out.put("sessions", readSessions(db, "ORDER BY started_at, id", null));
         out.put("deleted_attempts", deletionJson(db, "attempt"));
         out.put("deleted_sessions", deletionJson(db, "session"));
         JSONObject qstats = new JSONObject();
-        Cursor q = db.rawQuery("SELECT * FROM qstats", null);
+        // Earlier builds could leave a NULL key after deleting a question's last attempt.
+        Cursor q = db.rawQuery("SELECT * FROM qstats WHERE qid IS NOT NULL", null);
         try {
             while (q.moveToNext()) {
-                qstats.put(q.getString(q.getColumnIndexOrThrow("qid")), new JSONObject()
-                        .put("n", q.getInt(q.getColumnIndexOrThrow("n")))
-                        .put("nSince", q.getInt(q.getColumnIndexOrThrow("n_since")))
-                        .put("legacy", q.getInt(q.getColumnIndexOrThrow("legacy")))
-                        .put("first_at", longOrNull(q, "first_at"))
-                        .put("first_correct", intOrNull(q, "first_correct")));
+                qstats.put(q.getString(q.getColumnIndexOrThrow("qid")), questionStats(q));
             }
         } finally { q.close(); }
         out.put("qstats", qstats);
@@ -198,7 +197,7 @@ final class StudyStore {
         a.put("meta", new JSONObject(c.getString(c.getColumnIndexOrThrow("meta"))));
         return a;
     }
-    private static JSONObject sessionJson(SQLiteDatabase db, Cursor c) throws Exception {
+    private static JSONObject sessionFields(Cursor c) throws Exception {
         JSONObject s = new JSONObject();
         s.put("id", c.getString(c.getColumnIndexOrThrow("id")));
         s.put("boot_id", c.getString(c.getColumnIndexOrThrow("boot_id")));
@@ -214,18 +213,35 @@ final class StudyStore {
         putNullable(s, "active_since", longOrNull(c, "active_since"));
         putNullable(s, "last_active_at", longOrNull(c, "last_active_at"));
         s.put("legacy_results", c.getInt(c.getColumnIndexOrThrow("legacy_results")));
-        JSONArray intervals = new JSONArray();
-        Cursor rows = db.rawQuery("SELECT start_at,end_at FROM active_intervals WHERE session_id=? ORDER BY start_at,id",
-                new String[]{s.getString("id")});
-        try {
+        return s;
+    }
+
+    // Page sessions before fetching intervals. A session can span several days
+    // and have any number of pauses, including an open interval with a null end.
+    private static JSONArray readSessions(SQLiteDatabase db, String clause, String[] args) throws Exception {
+        JSONArray result = new JSONArray();
+        HashMap<String, JSONArray> bySession = new HashMap<>();
+        try (Cursor rows = db.rawQuery("SELECT * FROM sessions " + clause, args)) {
             while (rows.moveToNext()) {
-                JSONObject iv = new JSONObject().put("start", rows.getLong(0));
+                JSONObject session = sessionFields(rows);
+                JSONArray intervals = new JSONArray();
+                bySession.put(session.getString("id"), intervals);
+                result.put(session.put("intervals", intervals));
+            }
+        }
+        if (bySession.isEmpty()) return result;
+        String filter = args == null ? "" : " WHERE session_id IN (SELECT id FROM sessions " + clause + ")";
+        try (Cursor rows = db.rawQuery("SELECT session_id,start_at,end_at FROM active_intervals" +
+                filter + " ORDER BY start_at,id", args)) {
+            while (rows.moveToNext()) {
+                JSONArray intervals = bySession.get(rows.getString(0));
+                if (intervals == null) continue;
+                JSONObject iv = new JSONObject().put("start", rows.getLong(1));
                 putNullable(iv, "end", longOrNull(rows, "end_at"));
                 intervals.put(iv);
             }
-        } finally { rows.close(); }
-        s.put("intervals", intervals);
-        return s;
+        }
+        return result;
     }
 
     private static void openInterval(SQLiteDatabase db, String id, long at) {
@@ -262,63 +278,57 @@ final class StudyStore {
     }
 
     private static JSONObject sessionRow(SQLiteDatabase db, String id) throws Exception {
-        Cursor c = db.rawQuery("SELECT * FROM sessions WHERE id=?", new String[]{id});
-        try { return c.moveToFirst() ? sessionJson(db, c) : null; } finally { c.close(); }
+        return readSessions(db, "WHERE id=?", new String[]{id}).optJSONObject(0);
+    }
+    private static JSONObject sessionState(SQLiteDatabase db, String id) throws Exception {
+        try (Cursor c = db.rawQuery("SELECT * FROM sessions WHERE id=?", new String[]{id})) {
+            return c.moveToFirst() ? sessionFields(c) : null;
+        }
     }
     private static void closeInterval(SQLiteDatabase db, String sessionId, long at) {
         ContentValues v = new ContentValues();
         v.put("end_at", at);
         db.update("active_intervals", v, "session_id=? AND end_at IS NULL", new String[]{sessionId});
     }
-    private static String pauseSession(SQLiteDatabase db, String id) throws Exception {
-        JSONObject s = sessionRow(db, id);
-        if (s == null || !"active".equals(s.optString("status"))) return fail("session not active");
-        long at = now();
-        long active = s.optLong("active_since", at);
-        long add = Math.max(0, at - active);
-        ContentValues v = new ContentValues();
-        v.put("duration_ms", s.optLong("duration_ms", 0) + add);
-        v.put("active_since", (Long) null);
-        v.put("status", "paused");
-        v.put("last_active_at", at);
-        db.update("sessions", v, "id=?", new String[]{id});
-        closeInterval(db, id, at);
-        return ok(sessionRow(db, id));
-    }
-    private static String resumeSession(SQLiteDatabase db, String id) throws Exception {
-        JSONObject s = sessionRow(db, id);
-        if (s == null || !"paused".equals(s.optString("status"))) return fail("session not paused");
-        ContentValues v = new ContentValues();
-        long at = now();
-        v.put("status", "active");
-        v.put("active_since", at);
-        v.put("last_active_at", at);
-        db.update("sessions", v, "id=?", new String[]{id});
-        openInterval(db, id, at);
-        return ok(sessionRow(db, id));
-    }
-    private static String endSession(SQLiteDatabase db, JSONObject o) throws Exception {
+    /** The session row and its foreground interval must commit together. */
+    private static String changeSession(SQLiteDatabase db, String method, JSONObject o) throws Exception {
         String id = o.optString("id", "");
-        String status = o.optString("status", "completed");
-        JSONObject s = sessionRow(db, id);
-        if (s == null) return fail("session missing");
-        long duration = s.optLong("duration_ms", 0);
-        long at = now();
-        if ("active".equals(s.optString("status"))) duration += Math.max(0, at - s.optLong("active_since", at));
-        ContentValues v = new ContentValues();
-        v.put("duration_ms", duration);
-        v.put("status", status);
-        v.put("ended_at", at);
-        v.put("active_since", (Long) null);
-        v.put("last_active_at", at);
-        db.update("sessions", v, "id=?", new String[]{id});
-        closeInterval(db, id, at);
-        return ok(sessionRow(db, id));
+        boolean resume = "resumeSession".equals(method), finish = "endSession".equals(method);
+        db.beginTransaction();
+        try {
+            JSONObject s = sessionState(db, id);
+            if (s == null) return fail("session missing");
+            boolean active = "active".equals(s.optString("status"));
+            boolean paused = "paused".equals(s.optString("status"));
+            if (finish && !active && !paused) return fail("session ended");
+            if (!finish && (resume ? !paused : !active)) return fail("invalid session transition");
+            long at = now();
+            ContentValues v = new ContentValues();
+            v.put("last_active_at", at);
+            if (resume) {
+                v.put("status", "active");
+                v.put("active_since", at);
+                openInterval(db, id, at);
+            } else {
+                if (active) {
+                    long elapsed = Math.max(0, at - s.optLong("active_since", at));
+                    v.put("duration_ms", s.optLong("duration_ms", 0) + elapsed);
+                }
+                v.putNull("active_since");
+                v.put("status", finish ? o.optString("status", "completed") : "paused");
+                if (finish) v.put("ended_at", at);
+                closeInterval(db, id, at);
+            }
+            db.update("sessions", v, "id=?", new String[]{id});
+            String result = ok(sessionRow(db, id));
+            db.setTransactionSuccessful();
+            return result;
+        } finally { db.endTransaction(); }
     }
 
     private static String touchSession(SQLiteDatabase db, JSONObject o) throws Exception {
         String id = o.optString("id", "");
-        JSONObject s = sessionRow(db, id);
+        JSONObject s = sessionState(db, id);
         if (s == null) return fail("session missing");
         ContentValues v = new ContentValues();
         v.put("last_active_at", now());
@@ -352,64 +362,53 @@ final class StudyStore {
         return arr;
     }
 
-    private static JSONObject qstatsJson(SQLiteDatabase db, String qid) throws Exception {
-        Cursor c = db.rawQuery("SELECT * FROM qstats WHERE qid=?", new String[]{qid});
-        try {
-            if (!c.moveToFirst()) return new JSONObject();
-            return new JSONObject().put("n", c.getInt(c.getColumnIndexOrThrow("n")))
-                    .put("nSince", c.getInt(c.getColumnIndexOrThrow("n_since")))
-                    .put("legacy", c.getInt(c.getColumnIndexOrThrow("legacy")))
-                    .put("first_at", longOrNull(c, "first_at") == null ? JSONObject.NULL : longOrNull(c, "first_at"))
-                    .put("first_correct", intOrNull(c, "first_correct") == null ? JSONObject.NULL : intOrNull(c, "first_correct"));
-        } finally { c.close(); }
+    private static JSONObject questionStats(Cursor c) throws Exception {
+        JSONObject stats = new JSONObject().put("n", c.getInt(c.getColumnIndexOrThrow("n")))
+                .put("nSince", c.getInt(c.getColumnIndexOrThrow("n_since")))
+                .put("legacy", c.getInt(c.getColumnIndexOrThrow("legacy")));
+        putNullable(stats, "first_at", longOrNull(c, "first_at"));
+        putNullable(stats, "first_correct", intOrNull(c, "first_correct"));
+        return stats;
     }
 
-    private static int ensureQstats(SQLiteDatabase db, String qid, boolean legacy) {
-        Cursor c = db.rawQuery("SELECT n FROM qstats WHERE qid=?", new String[]{qid});
-        try {
-            if (c.moveToFirst()) return c.getInt(0);
-        } finally { c.close(); }
-        ContentValues v = new ContentValues();
-        v.put("qid", qid); v.put("n", 0); v.put("n_since", 0); v.put("legacy", legacy ? 1 : 0);
-        db.insert("qstats", null, v);
-        return 0;
+    private static JSONObject qstatsJson(SQLiteDatabase db, String qid) throws Exception {
+        try (Cursor c = db.rawQuery("SELECT * FROM qstats WHERE qid=?", new String[]{qid})) {
+            return c.moveToFirst() ? questionStats(c) : new JSONObject();
+        }
     }
 
     private static String recordAttempt(SQLiteDatabase db, JSONObject o) throws Exception {
         String token = o.optString("token", "");
-        if (token.isEmpty()) return fail("token required");
-        Cursor tc = db.rawQuery("SELECT attempt_id FROM tokens WHERE token=?", new String[]{token});
-        try {
-            if (tc.moveToFirst()) {
-                String aid = tc.getString(0);
-                Cursor ac = db.rawQuery("SELECT * FROM attempts WHERE id=?", new String[]{aid});
-                try {
-                    JSONObject a = ac.moveToFirst() ? attemptJson(ac) : new JSONObject();
-                    return new JSONObject().put("ok", true).put("duplicate", true).put("data", a)
-                            .put("qstats", qstatsJson(db, a.optString("qid", ""))).toString();
-                } finally { ac.close(); }
-            }
-        } finally { tc.close(); }
-
         String qid = o.optString("qid", "");
-        if (qid.isEmpty()) return fail("qid required");
-        boolean legacy = o.optBoolean("legacy", false);
-        int n = ensureQstats(db, qid, legacy);
-        int number = legacy ? 0 : n + 1;
-        Integer isFirst = legacy ? null : (n == 0 ? 1 : 0);
+        if (token.isEmpty() || qid.isEmpty()) return fail("token and qid required");
+        // attempts.token already has a unique index, including records imported by older versions.
+        try (Cursor c = db.rawQuery("SELECT * FROM attempts WHERE token=?", new String[]{token})) {
+            if (c.moveToFirst()) {
+                JSONObject existing = attemptJson(c);
+                return new JSONObject().put("ok", true).put("duplicate", true).put("data", existing)
+                        .put("qstats", qstatsJson(db, existing.getString("qid"))).toString();
+            }
+        }
         String aid = id("a");
         db.beginTransaction();
         try {
+            JSONObject prior = qstatsJson(db, qid);
+            int n = prior.optInt("n", 0);
+            boolean legacy = o.optBoolean("legacy", false);
+            boolean unknownOrder = legacy || prior.optInt("legacy", 0) != 0;
+            long submitted = o.optLong("submitted_at", now());
             ContentValues v = new ContentValues();
             v.put("id", aid); v.put("token", token); v.put("qid", qid);
-            v.put("session_id", o.optString("session_id", null));
+            if (!o.isNull("session_id")) v.put("session_id", o.getString("session_id"));
             v.put("answer", o.optJSONObject("answer") == null ? "{}" : o.optJSONObject("answer").toString());
             v.put("is_correct", o.optInt("is_correct", 0));
-            v.put("submitted_at", o.optLong("submitted_at", now()));
+            v.put("submitted_at", submitted);
             if (o.has("started_at") && !o.isNull("started_at")) v.put("started_at", o.optLong("started_at")); else v.putNull("started_at");
             if (o.has("duration_ms") && !o.isNull("duration_ms")) v.put("duration_ms", o.optLong("duration_ms")); else v.putNull("duration_ms");
-            if (legacy) v.putNull("attempt_number"); else v.put("attempt_number", number);
-            if (isFirst == null) v.putNull("is_first"); else v.put("is_first", isFirst);
+            if (!unknownOrder) {
+                v.put("attempt_number", n + 1);
+                v.put("is_first", n == 0 ? 1 : 0);
+            }
             v.put("source", o.optString("source", "custom"));
             v.put("legacy", legacy ? 1 : 0);
             v.put("meta", o.optJSONObject("meta") == null ? "{}" : o.optJSONObject("meta").toString());
@@ -417,19 +416,25 @@ final class StudyStore {
             db.insertOrThrow("attempts", null, v);
 
             ContentValues q = new ContentValues();
-            q.put("n", legacy ? n : n + 1);
-            q.put("n_since", n + 1);
-            if (n == 0 && isFirst != null) {
-                q.put("first_at", o.optLong("submitted_at", now()));
+            q.put("n", n + 1);
+            q.put("n_since", prior.optInt("nSince", 0) + (legacy ? 0 : 1));
+            q.put("legacy", unknownOrder ? 1 : 0);
+            if (!legacy && (prior.isNull("first_at") || submitted < prior.optLong("first_at"))) {
+                q.put("first_at", submitted);
                 q.put("first_correct", o.optInt("is_correct", 0));
             }
-            db.update("qstats", q, "qid=?", new String[]{qid});
+            if (prior.length() == 0) {
+                q.put("qid", qid);
+                db.insertOrThrow("qstats", null, q);
+            } else db.update("qstats", q, "qid=?", new String[]{qid});
+            // Keep the old token table usable if the app is rolled back.
             ContentValues t = new ContentValues();
             t.put("token", token); t.put("attempt_id", aid); t.put("at", now());
-            db.insertOrThrow("tokens", null, t);
+            db.insertWithOnConflict("tokens", null, t, SQLiteDatabase.CONFLICT_REPLACE);
             if (o.has("session_id") && !o.isNull("session_id")) {
                 ContentValues heartbeat = new ContentValues();
                 heartbeat.put("last_active_at", now());
+                if (!o.isNull("completed")) heartbeat.put("completed_question_count", o.getInt("completed"));
                 db.update("sessions", heartbeat, "id=? AND status='active'", new String[]{o.optString("session_id")});
             }
             db.setTransactionSuccessful();
@@ -445,24 +450,17 @@ final class StudyStore {
 
     private static String deleteAttempt(SQLiteDatabase db, JSONObject o) throws Exception {
         String id = o.optString("id", "");
-        if (id.length() == 0) return "{\"ok\":false,\"error\":\"missing id\"}";
+        if (id.isEmpty()) return fail("missing id");
         db.beginTransaction();
         try {
             String qid = "";
             Cursor c = db.rawQuery("SELECT qid FROM attempts WHERE id=?", new String[]{id});
             try { if (c.moveToFirst()) qid = c.getString(0); } finally { c.close(); }
-            if (qid.length() == 0) return "{\"ok\":false,\"error\":\"attempt not found\"}";
+            if (qid.isEmpty()) return fail("attempt not found");
             db.delete("attempts", "id=?", new String[]{id});
-            ContentValues d = new ContentValues();
-            d.put("kind", "attempt"); d.put("id", id); d.put("at", now());
-            db.insertWithOnConflict("deletions", null, d, SQLiteDatabase.CONFLICT_REPLACE);
-            db.delete("qstats", "qid=?", new String[]{qid});
-            db.execSQL("INSERT INTO qstats(qid,n,n_since,legacy,first_at,first_correct) " +
-                    "SELECT qid,COUNT(*),SUM(CASE WHEN legacy=0 THEN 1 ELSE 0 END)," +
-                    "CASE WHEN SUM(CASE WHEN legacy=0 THEN 1 ELSE 0 END)=0 THEN 1 ELSE 0 END," +
-                    "MIN(CASE WHEN legacy=0 THEN submitted_at END)," +
-                    "(SELECT is_correct FROM attempts a2 WHERE a2.qid=attempts.qid AND a2.legacy=0 ORDER BY submitted_at,id LIMIT 1) " +
-                    "FROM attempts WHERE qid=?", new String[]{qid});
+            db.delete("tokens", "attempt_id=?", new String[]{id});
+            markDeletion(db, "attempt", id, now());
+            rebuildQuestionStats(db, qid);
             db.setTransactionSuccessful();
             return "{\"ok\":true}";
         } finally { db.endTransaction(); }
@@ -485,10 +483,8 @@ final class StudyStore {
     private static String sessionList(SQLiteDatabase db, JSONObject o) throws Exception {
         int limit = Math.max(1, Math.min(5000, o.optInt("limit", 5000)));
         int offset = Math.max(0, o.optInt("offset", 0));
-        JSONArray arr = new JSONArray();
-        Cursor c = db.rawQuery("SELECT * FROM sessions ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?", new String[]{String.valueOf(limit), String.valueOf(offset)});
-        try { while (c.moveToNext()) arr.put(sessionJson(db, c)); } finally { c.close(); }
-        return ok(arr);
+        return ok(readSessions(db, "ORDER BY started_at DESC, id DESC LIMIT ? OFFSET ?",
+                new String[]{String.valueOf(limit), String.valueOf(offset)}));
     }
     private static String stats(SQLiteDatabase db) throws Exception {
         Cursor c = db.rawQuery("SELECT COUNT(*), SUM(CASE WHEN is_correct=1 THEN 1 ELSE 0 END), COUNT(DISTINCT qid) FROM attempts WHERE legacy=0", null);
@@ -501,117 +497,122 @@ final class StudyStore {
 
     private static String importLegacy(SQLiteDatabase db, JSONObject o) throws Exception {
         if ("1".equals(meta(db, "migrated"))) return ok(new JSONObject().put("skipped", true));
-        JSONObject store = o.optJSONObject("store");
-        if (store == null) return fail("store required");
-        JSONArray attempts = store.optJSONArray("attempts");
-        JSONArray sessions = store.optJSONArray("sessions");
-        db.beginTransaction();
-        try {
-            for (int i = 0; attempts != null && i < attempts.length(); i++) {
-                JSONObject a = attempts.getJSONObject(i);
-                ContentValues v = new ContentValues();
-                v.put("id", a.optString("id")); v.put("token", a.optString("token", null)); v.put("qid", a.optString("qid"));
-                v.put("session_id", a.optString("session_id", null));
-                v.put("answer", a.optJSONObject("answer") == null ? "{}" : a.optJSONObject("answer").toString());
-                v.put("is_correct", a.optInt("is_correct", 0));
-                v.put("submitted_at", a.optLong("submitted_at", 0));
-                if (a.has("started_at") && !a.isNull("started_at")) v.put("started_at", a.optLong("started_at")); else v.putNull("started_at");
-                if (a.has("duration_ms") && !a.isNull("duration_ms")) v.put("duration_ms", a.optLong("duration_ms")); else v.putNull("duration_ms");
-                if (a.has("attempt_number") && !a.isNull("attempt_number")) v.put("attempt_number", a.optInt("attempt_number")); else v.putNull("attempt_number");
-                if (a.has("is_first") && !a.isNull("is_first")) v.put("is_first", a.optInt("is_first")); else v.putNull("is_first");
-                v.put("source", a.optString("source", "legacy"));
-                v.put("legacy", a.optInt("legacy", 0));
-                v.put("meta", a.optJSONObject("meta") == null ? "{}" : a.optJSONObject("meta").toString());
-                v.put("created_at", now());
-                db.insertWithOnConflict("attempts", null, v, SQLiteDatabase.CONFLICT_IGNORE);
-            }
-            for (int i = 0; sessions != null && i < sessions.length(); i++) {
-                JSONObject s = sessions.getJSONObject(i);
-                ContentValues v = new ContentValues();
-                v.put("id", s.optString("id")); v.put("boot_id", s.optString("boot_id", ""));
-                v.put("source", s.optString("source", "custom")); v.put("title", s.optString("title", ""));
-                v.put("back", s.optString("back", "")); v.put("started_at", s.optLong("started_at", now()));
-                v.put("ended_at", s.optLong("ended_at", 0)); v.put("duration_ms", s.optLong("duration_ms", 0));
-                v.put("status", s.optString("status", "interrupted")); v.put("completed_question_count", s.optInt("completed_question_count", 0));
-                v.put("total_questions", s.optInt("total_questions", 0)); v.put("active_since", s.optLong("active_since", 0));
-                v.put("last_active_at", s.optLong("last_active_at", 0)); v.put("legacy_results", s.optInt("legacy_results", 0));
-                if (db.insertWithOnConflict("sessions", null, v, SQLiteDatabase.CONFLICT_IGNORE) != -1) {
-                    JSONArray spans = s.optJSONArray("intervals");
-                    for (int j = 0; spans != null && j < spans.length(); j++) {
-                        JSONObject span = spans.optJSONObject(j);
-                        if (span == null) continue;
-                        long start = span.optLong("start", 0), end = span.optLong("end", 0);
-                        if (start <= 0 || (end <= start && !span.isNull("end"))) continue;
-                        ContentValues iv = new ContentValues();
-                        iv.put("session_id", s.optString("id")); iv.put("start_at", start);
-                        if (end > start) iv.put("end_at", end);
-                        db.insertOrThrow("active_intervals", null, iv);
-                    }
-                }
-            }
-            JSONObject qs = store.optJSONObject("qstats");
-            if (qs != null) {
-                java.util.Iterator<String> it = qs.keys();
-                while (it.hasNext()) {
-                    String qid = it.next(); JSONObject q = qs.getJSONObject(qid);
-                    ContentValues v = new ContentValues();
-                    v.put("qid", qid); v.put("n", q.optInt("n", 0)); v.put("n_since", q.optInt("nSince", 0));
-                    v.put("legacy", q.optInt("legacy", 0));
-                    if (q.has("first_at") && !q.isNull("first_at")) v.put("first_at", q.optLong("first_at")); else v.putNull("first_at");
-                    if (q.has("first_correct") && !q.isNull("first_correct")) v.put("first_correct", q.optInt("first_correct")); else v.putNull("first_correct");
-                    db.insertWithOnConflict("qstats", null, v, SQLiteDatabase.CONFLICT_REPLACE);
-                }
-            }
-            setMeta(db, "migrated", "1");
-            db.setTransactionSuccessful();
-        } finally { db.endTransaction(); }
-        return ok(new JSONObject().put("skipped", false).put("attempts", count(db, "attempts")));
+        return mergeRecords(db, o);
     }
 
+    private static int insertRecords(SQLiteDatabase db, JSONObject store) throws Exception {
+        JSONArray attempts = store.optJSONArray("attempts");
+        JSONArray sessions = store.optJSONArray("sessions");
+        HashSet<String> deletedAttempts = deletedIds(db, "attempt");
+        HashSet<String> deletedSessions = deletedIds(db, "session");
+        int added = 0;
+        for (int i = 0; attempts != null && i < attempts.length(); i++) {
+            JSONObject a = attempts.getJSONObject(i);
+            if (deletedAttempts.contains(a.getString("id"))) continue;
+            ContentValues v = new ContentValues();
+            v.put("id", a.getString("id")); v.put("qid", a.getString("qid"));
+            // SQL NULL permits multiple legacy attempts without a token.
+            if (!a.isNull("token") && !a.optString("token").isEmpty()) v.put("token", a.getString("token"));
+            if (!a.isNull("session_id")) v.put("session_id", a.getString("session_id"));
+            v.put("answer", a.optJSONObject("answer") == null ? "{}" : a.optJSONObject("answer").toString());
+            v.put("is_correct", a.optBoolean("is_correct", false) ? 1 : a.optInt("is_correct", 0));
+            v.put("submitted_at", a.optLong("submitted_at", 0));
+            if (a.has("started_at") && !a.isNull("started_at")) v.put("started_at", a.optLong("started_at")); else v.putNull("started_at");
+            if (a.has("duration_ms") && !a.isNull("duration_ms")) v.put("duration_ms", a.optLong("duration_ms")); else v.putNull("duration_ms");
+            if (a.has("attempt_number") && !a.isNull("attempt_number")) v.put("attempt_number", a.optInt("attempt_number")); else v.putNull("attempt_number");
+            if (a.isNull("is_first")) v.putNull("is_first");
+            else v.put("is_first", a.optBoolean("is_first", false) ? 1 : a.optInt("is_first", 0));
+            v.put("source", a.optString("source", "legacy"));
+            v.put("legacy", a.optBoolean("legacy", false) ? 1 : a.optInt("legacy", 0));
+            v.put("meta", a.optJSONObject("meta") == null ? "{}" : a.optJSONObject("meta").toString());
+            v.put("created_at", a.optLong("created_at", now()));
+            if (db.insertWithOnConflict("attempts", null, v, SQLiteDatabase.CONFLICT_IGNORE) != -1) added++;
+        }
+        for (int i = 0; sessions != null && i < sessions.length(); i++) {
+            JSONObject s = sessions.getJSONObject(i);
+            if (deletedSessions.contains(s.getString("id"))) continue;
+            ContentValues v = new ContentValues();
+            v.put("id", s.optString("id")); v.put("boot_id", s.optString("boot_id", ""));
+            v.put("source", s.optString("source", "custom")); v.put("title", s.optString("title", ""));
+            v.put("back", s.optString("back", "")); v.put("started_at", s.optLong("started_at", now()));
+            v.put("ended_at", s.optLong("ended_at", 0)); v.put("duration_ms", s.optLong("duration_ms", 0));
+            v.put("status", s.optString("status", "interrupted")); v.put("completed_question_count", s.optInt("completed_question_count", 0));
+            v.put("total_questions", s.optInt("total_questions", 0)); v.put("active_since", s.optLong("active_since", 0));
+            v.put("last_active_at", s.optLong("last_active_at", 0)); v.put("legacy_results", s.optInt("legacy_results", 0));
+            if (db.insertWithOnConflict("sessions", null, v, SQLiteDatabase.CONFLICT_IGNORE) != -1) {
+                JSONArray spans = s.optJSONArray("intervals");
+                for (int j = 0; spans != null && j < spans.length(); j++) {
+                    JSONObject span = spans.optJSONObject(j);
+                    if (span == null) continue;
+                    long start = span.optLong("start", 0), end = span.optLong("end", 0);
+                    if (start <= 0 || (end <= start && !span.isNull("end"))) continue;
+                    ContentValues iv = new ContentValues();
+                    iv.put("session_id", s.optString("id")); iv.put("start_at", start);
+                    if (end > start) iv.put("end_at", end);
+                    db.insertOrThrow("active_intervals", null, iv);
+                }
+            }
+        }
+        return added;
+    }
 
-    /** Merge a v2 sync bundle. Existing rows win; qstats are rebuilt from the union. */
-    private static String importBundle(SQLiteDatabase db, JSONObject o) throws Exception {
+    private static HashSet<String> deletedIds(SQLiteDatabase db, String kind) {
+        HashSet<String> ids = new HashSet<>();
+        try (Cursor rows = db.rawQuery("SELECT id FROM deletions WHERE kind=?", new String[]{kind})) {
+            while (rows.moveToNext()) ids.add(rows.getString(0));
+        }
+        return ids;
+    }
+
+    private static void markDeletion(SQLiteDatabase db, String kind, String id, long at) {
+        ContentValues v = new ContentValues();
+        v.put("kind", kind); v.put("id", id); v.put("at", at);
+        db.insertWithOnConflict("deletions", null, v, SQLiteDatabase.CONFLICT_IGNORE);
+    }
+
+    private static void importDeletions(SQLiteDatabase db, String kind, JSONArray entries) {
+        for (int i = 0; entries != null && i < entries.length(); i++) {
+            Object entry = entries.opt(i);
+            JSONObject row = entries.optJSONObject(i);
+            String id = row != null ? row.optString("id", "") : entry instanceof String ? (String) entry : "";
+            if (!id.isEmpty()) markDeletion(db, kind, id, row == null ? now() : row.optLong("at", now()));
+        }
+    }
+
+    private static void rebuildQuestionStats(SQLiteDatabase db, String qid) {
+        String[] args = qid == null ? new String[0] : new String[]{qid};
+        db.delete("qstats", qid == null ? null : "qid=?", args);
+        // No aggregate row when the final attempt for a question is removed.
+        db.execSQL("INSERT INTO qstats(qid,n,n_since,legacy,first_at,first_correct) " +
+                "SELECT qid,COUNT(*),SUM(CASE WHEN legacy=0 THEN 1 ELSE 0 END),MAX(legacy)," +
+                "MIN(CASE WHEN legacy=0 AND submitted_at>0 THEN submitted_at END)," +
+                "(SELECT is_correct FROM attempts a2 WHERE a2.qid=a.qid AND a2.legacy=0 AND a2.submitted_at>0 ORDER BY submitted_at,id LIMIT 1) " +
+                "FROM attempts a " + (qid == null ? "" : "WHERE qid=? ") + "GROUP BY qid", args);
+    }
+
+    /** Merge atomically. Deleted IDs take precedence over older copies of the same record. */
+    private static String mergeRecords(SQLiteDatabase db, JSONObject o) throws Exception {
         JSONObject store = o.optJSONObject("store");
         if (store == null) return fail("store required");
-        int before = count(db, "attempts");
-        setMeta(db, "migrated", "0");
-        String raw = importLegacy(db, o);
-        JSONObject r = new JSONObject(raw);
-        if (!r.optBoolean("ok", false)) return raw;
         db.beginTransaction();
         try {
-            org.json.JSONArray da = store.optJSONArray("deleted_attempts");
-            if (da != null) for (int i = 0; i < da.length(); i++) {
-                Object x = da.opt(i); String id = x instanceof String ? (String) x : (x instanceof org.json.JSONObject ? ((org.json.JSONObject) x).optString("id") : "");
-                if (id != null && id.length() > 0) db.delete("attempts", "id=?", new String[]{id});
-            }
-            org.json.JSONArray ds = store.optJSONArray("deleted_sessions");
-            if (ds != null) for (int i = 0; i < ds.length(); i++) {
-                Object x = ds.opt(i); String id = x instanceof String ? (String) x : (x instanceof org.json.JSONObject ? ((org.json.JSONObject) x).optString("id") : "");
-                if (id != null && id.length() > 0) db.delete("sessions", "id=?", new String[]{id});
-            }
-            org.json.JSONArray dta = store.optJSONArray("deleted_attempts");
-            if (dta != null) for (int i = 0; i < dta.length(); i++) {
-                Object x = dta.opt(i); String id = x instanceof String ? (String) x : (x instanceof org.json.JSONObject ? ((org.json.JSONObject) x).optString("id") : "");
-                if (id != null && id.length() > 0) { ContentValues v = new ContentValues(); v.put("kind", "attempt"); v.put("id", id); v.put("at", now()); db.insertWithOnConflict("deletions", null, v, SQLiteDatabase.CONFLICT_REPLACE); }
-            }
-            org.json.JSONArray dts = store.optJSONArray("deleted_sessions");
-            if (dts != null) for (int i = 0; i < dts.length(); i++) {
-                Object x = dts.opt(i); String id = x instanceof String ? (String) x : (x instanceof org.json.JSONObject ? ((org.json.JSONObject) x).optString("id") : "");
-                if (id != null && id.length() > 0) { ContentValues v = new ContentValues(); v.put("kind", "session"); v.put("id", id); v.put("at", now()); db.insertWithOnConflict("deletions", null, v, SQLiteDatabase.CONFLICT_REPLACE); }
-            }
-            db.delete("qstats", null, null);
-            db.execSQL("INSERT INTO qstats(qid,n,n_since,legacy,first_at,first_correct) " +
-                    "SELECT qid,COUNT(*),SUM(CASE WHEN legacy=0 THEN 1 ELSE 0 END)," +
-                    "CASE WHEN SUM(CASE WHEN legacy=0 THEN 1 ELSE 0 END)=0 THEN 1 ELSE 0 END," +
-                    "MIN(submitted_at),(SELECT is_correct FROM attempts a2 WHERE a2.qid=a.qid ORDER BY submitted_at,id LIMIT 1) " +
-                    "FROM attempts a GROUP BY qid");
+            // Browser snapshots use camelCase, exported bundles use snake_case.
+            importDeletions(db, "attempt", store.optJSONArray("deletedAttempts"));
+            importDeletions(db, "session", store.optJSONArray("deletedSessions"));
+            importDeletions(db, "attempt", store.optJSONArray("deleted_attempts"));
+            importDeletions(db, "session", store.optJSONArray("deleted_sessions"));
+            db.execSQL("DELETE FROM attempts WHERE id IN (SELECT id FROM deletions WHERE kind='attempt')");
+            db.execSQL("DELETE FROM tokens WHERE attempt_id IN (SELECT id FROM deletions WHERE kind='attempt')");
+            db.execSQL("DELETE FROM sessions WHERE id IN (SELECT id FROM deletions WHERE kind='session')");
+            db.execSQL("DELETE FROM active_intervals WHERE session_id IN (SELECT id FROM deletions WHERE kind='session')");
+            int added = insertRecords(db, store);
+            rebuildQuestionStats(db, null);
             db.execSQL("INSERT OR IGNORE INTO tokens(token,attempt_id,at) SELECT token,id,created_at FROM attempts WHERE token IS NOT NULL AND token<>''");
+            setMeta(db, "migrated", "1");
+            String result = ok(new JSONObject().put("skipped", false).put("attempts", added).put("sessions", count(db, "sessions")));
             db.setTransactionSuccessful();
+            return result;
         } finally { db.endTransaction(); }
-        setMeta(db, "migrated", "1");
-        return ok(new JSONObject().put("attempts", count(db, "attempts") - before)
-                .put("sessions", count(db, "sessions")));
     }
 
     private static String reset(SQLiteDatabase db) {
